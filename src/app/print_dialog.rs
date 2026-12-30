@@ -3,14 +3,15 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::print_segment_btn;
+use super::{PICKER_PAGE_SIZE, ViewRsApp, picker_page_range};
 use crate::decoder::DecodedImage;
 use crate::i18n::Locale;
 use crate::print;
@@ -39,6 +40,7 @@ impl ViewRsApp {
         self.print_preview_cursor = 0;
         self.print_preview_image = Some(Arc::clone(image));
         self.print_show_picker = false;
+        self.print_picker_page = self.current_index / PICKER_PAGE_SIZE;
         self.show_print_dialog = true;
         self.print_submitting = false;
         self.printers_loading = true;
@@ -646,6 +648,9 @@ impl ViewRsApp {
                     palette,
                     cx.listener(|this, _, _, cx| {
                         this.print_show_picker = !this.print_show_picker;
+                        if this.print_show_picker {
+                            this.print_picker_page = this.current_index / PICKER_PAGE_SIZE;
+                        }
                         cx.notify();
                     }),
                 ));
@@ -891,6 +896,9 @@ impl ViewRsApp {
                         ),
                 );
 
+            let (page, total_pages, page_start, page_end) =
+                picker_page_range(total_files, self.print_picker_page, PICKER_PAGE_SIZE);
+
             let mut picker_list = div()
                 .id("print-file-picker")
                 .flex_1()
@@ -901,7 +909,8 @@ impl ViewRsApp {
                 .flex_col()
                 .gap_1();
 
-            for (idx, path) in self.files.iter().enumerate() {
+            for idx in page_start..page_end {
+                let path = &self.files[idx];
                 let checked = self.print_selected.contains(&idx);
                 let name = path
                     .file_name()
@@ -978,7 +987,7 @@ impl ViewRsApp {
                 );
             }
 
-            div()
+            let mut picker_panel = div()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
@@ -990,7 +999,93 @@ impl ViewRsApp {
                 .border_1()
                 .border_color(rgb(palette.border_color))
                 .child(picker_header)
-                .child(picker_list)
+                .child(picker_list);
+
+            if total_pages > 1 {
+                let has_prev = page > 0;
+                let has_next = page + 1 < total_pages;
+                picker_panel = picker_panel.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_4()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(palette.border_color))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(format!(
+                            "{}–{} / {} ({}/{})",
+                            page_start + 1,
+                            page_end,
+                            total_files,
+                            page + 1,
+                            total_pages
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("print-picker-prev-page")
+                                        .min_h(px(24.0))
+                                        .px_2p5()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(rgb(palette.surface_bg))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_color))
+                                        .flex()
+                                        .items_center()
+                                        .when(has_prev, |d| {
+                                            d.cursor_pointer()
+                                                .text_color(rgb(palette.text_primary))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.print_picker_page =
+                                                        this.print_picker_page.saturating_sub(1);
+                                                    cx.notify();
+                                                }))
+                                        })
+                                        .when(!has_prev, |d| d.opacity(0.45))
+                                        .child(locale.pick("上一页", "上一頁", "Prev", "前へ")),
+                                )
+                                .child(
+                                    div()
+                                        .id("print-picker-next-page")
+                                        .min_h(px(24.0))
+                                        .px_2p5()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(rgb(palette.surface_bg))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_color))
+                                        .flex()
+                                        .items_center()
+                                        .when(has_next, |d| {
+                                            d.cursor_pointer()
+                                                .text_color(rgb(palette.text_primary))
+                                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.print_picker_page =
+                                                        (this.print_picker_page + 1)
+                                                            .min(total_pages - 1);
+                                                    cx.notify();
+                                                }))
+                                        })
+                                        .when(!has_next, |d| d.opacity(0.45))
+                                        .child(locale.pick("下一页", "下一頁", "Next", "次へ")),
+                                ),
+                        ),
+                );
+            }
+
+            picker_panel
         } else {
             let mut preview_panel = div()
                 .flex_1()

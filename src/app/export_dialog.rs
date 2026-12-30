@@ -5,14 +5,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arboard::{Clipboard, ImageData};
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, img, px, rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
 use super::widgets::option_chip;
+use super::{PICKER_PAGE_SIZE, ViewRsApp, picker_page_range};
 use crate::decoder::DecodedImage;
 use crate::editor::{self, ExportFormat, ExportSettings, ResizePreset};
 use crate::i18n::Locale;
@@ -52,6 +53,7 @@ impl ViewRsApp {
         self.export_selected.insert(self.current_index);
         self.export_preview_cursor = 0;
         self.export_show_picker = false;
+        self.export_picker_page = self.current_index / PICKER_PAGE_SIZE;
         self.export_submitting = false;
         self.export_preview_image = Some(Arc::clone(image));
         self.show_export_dialog = true;
@@ -594,11 +596,16 @@ impl ViewRsApp {
                         palette,
                         cx.listener(|this, _, _, cx| {
                             this.export_show_picker = !this.export_show_picker;
+                            if this.export_show_picker {
+                                this.export_picker_page = this.current_index / PICKER_PAGE_SIZE;
+                            }
                             cx.notify();
                         }),
                     )),
             );
             if self.export_show_picker {
+                let (page, total_pages, page_start, page_end) =
+                    picker_page_range(total_files, self.export_picker_page, PICKER_PAGE_SIZE);
                 // 不再设置内层 `max_h` 与独立滚动，避免与外层 `export-left-panel` 发生双重滚动打架。
                 let mut list = div()
                     .id("export-file-picker")
@@ -610,7 +617,91 @@ impl ViewRsApp {
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color));
-                for (idx, path) in self.files.iter().enumerate() {
+                if total_pages > 1 {
+                    let has_prev = page > 0;
+                    let has_next = page + 1 < total_pages;
+                    list = list.child(
+                        div()
+                            .pb_1()
+                            .mb_1()
+                            .border_b_1()
+                            .border_color(rgb(palette.border_color))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(rgb(palette.text_muted))
+                            .child(format!(
+                                "{}–{} / {} ({}/{})",
+                                page_start + 1,
+                                page_end,
+                                total_files,
+                                page + 1,
+                                total_pages
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("export-picker-prev-page")
+                                            .min_h(px(22.0))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(palette.surface_bg))
+                                            .border_1()
+                                            .border_color(rgb(palette.border_color))
+                                            .flex()
+                                            .items_center()
+                                            .when(has_prev, |d| {
+                                                d.cursor_pointer()
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.export_picker_page = this
+                                                            .export_picker_page
+                                                            .saturating_sub(1);
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .when(!has_prev, |d| d.opacity(0.45))
+                                            .child(locale.pick("上一页", "上一頁", "Prev", "前へ")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("export-picker-next-page")
+                                            .min_h(px(22.0))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(palette.surface_bg))
+                                            .border_1()
+                                            .border_color(rgb(palette.border_color))
+                                            .flex()
+                                            .items_center()
+                                            .when(has_next, |d| {
+                                                d.cursor_pointer()
+                                                    .text_color(rgb(palette.text_primary))
+                                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.export_picker_page =
+                                                            (this.export_picker_page + 1)
+                                                                .min(total_pages - 1);
+                                                        cx.notify();
+                                                    }))
+                                            })
+                                            .when(!has_next, |d| d.opacity(0.45))
+                                            .child(locale.pick("下一页", "下一頁", "Next", "次へ")),
+                                    ),
+                            ),
+                    );
+                }
+                for idx in page_start..page_end {
+                    let path = &self.files[idx];
                     let name = path
                         .file_name()
                         .and_then(|s| s.to_str())

@@ -11,8 +11,8 @@ use gpui::{
     rgb, svg,
 };
 
-use super::ViewRsApp;
 use super::theme::{ThemeMode, ThemePalette};
+use super::{ViewRsApp, shift_selection_after_remove};
 use crate::i18n::Locale;
 
 impl ViewRsApp {
@@ -46,9 +46,14 @@ impl ViewRsApp {
 
         match trash::delete(&path) {
             Ok(()) => {
+                let removed_idx = self.current_index;
                 self.cache.invalidate_path(&path);
                 self.thumbs.invalidate_path(&path);
-                self.files.remove(self.current_index);
+                self.files.remove(removed_idx);
+                self.print_selected =
+                    shift_selection_after_remove(&self.print_selected, removed_idx);
+                self.export_selected =
+                    shift_selection_after_remove(&self.export_selected, removed_idx);
                 self.rotation_turns = 0;
                 if self.files.is_empty() {
                     self.slideshow_active = false;
@@ -57,6 +62,10 @@ impl ViewRsApp {
                     self.current_index = 0;
                     self.current_image = None;
                     self.metadata = None;
+                    self.print_selected.clear();
+                    self.export_selected.clear();
+                    self.print_preview_cursor = 0;
+                    self.export_preview_cursor = 0;
                 } else {
                     if self.files.len() <= 1 && self.slideshow_active {
                         self.slideshow_active = false;
@@ -65,6 +74,19 @@ impl ViewRsApp {
                     }
                     if self.current_index >= self.files.len() {
                         self.current_index = self.files.len() - 1;
+                    }
+                    if !self.print_selected.is_empty() {
+                        self.print_preview_cursor =
+                            self.print_preview_cursor.min(self.print_selected.len() - 1);
+                    } else {
+                        self.print_preview_cursor = 0;
+                    }
+                    if !self.export_selected.is_empty() {
+                        self.export_preview_cursor = self
+                            .export_preview_cursor
+                            .min(self.export_selected.len() - 1);
+                    } else {
+                        self.export_preview_cursor = 0;
                     }
                     self.load_current_image(true, None, cx);
                 }

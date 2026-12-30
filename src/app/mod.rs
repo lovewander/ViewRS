@@ -156,6 +156,7 @@ pub struct ViewRsApp {
     print_preview_cursor: usize,
     print_preview_image: Option<Arc<DecodedImage>>,
     print_show_picker: bool,
+    print_picker_page: usize,
     anim_playing: bool,
     anim_frame_idx: usize,
     anim_generation: u64,
@@ -171,6 +172,7 @@ pub struct ViewRsApp {
     export_preview_cursor: usize,
     export_preview_image: Option<Arc<DecodedImage>>,
     export_show_picker: bool,
+    export_picker_page: usize,
     export_submitting: bool,
     export_from_editor: bool,
     show_editor_dialog: bool,
@@ -350,6 +352,7 @@ impl ViewRsApp {
             print_preview_cursor: 0,
             print_preview_image: None,
             print_show_picker: false,
+            print_picker_page: 0,
             anim_playing: settings.anim_auto_play,
             anim_frame_idx: 0,
             anim_generation: 0,
@@ -365,6 +368,7 @@ impl ViewRsApp {
             export_preview_cursor: 0,
             export_preview_image: None,
             export_show_picker: false,
+            export_picker_page: 0,
             export_submitting: false,
             export_from_editor: false,
             show_editor_dialog: false,
@@ -1855,5 +1859,71 @@ impl ViewRsApp {
         {
             meta.load_details(path);
         }
+    }
+}
+
+/// 打印/导出「自选」列表每页渲染上限（防止数千张图的目录一次性构建过多节点）。
+pub(super) const PICKER_PAGE_SIZE: usize = 200;
+
+/// 计算分页器的 `(clamped_page, total_pages, start_idx, end_idx)`。
+#[must_use]
+pub(super) fn picker_page_range(
+    total_items: usize,
+    requested_page: usize,
+    page_size: usize,
+) -> (usize, usize, usize, usize) {
+    let per_page = page_size.max(1);
+    if total_items == 0 {
+        return (0, 1, 0, 0);
+    }
+    let total_pages = total_items.div_ceil(per_page);
+    let page = requested_page.min(total_pages - 1);
+    let start = page * per_page;
+    let end = (start + per_page).min(total_items);
+    (page, total_pages, start, end)
+}
+
+/// 删除 `removed_idx` 后同步平移有序选中下标集合（移除被删项并令其后下标减 1）。
+#[must_use]
+pub(super) fn shift_selection_after_remove(
+    selected: &BTreeSet<usize>,
+    removed_idx: usize,
+) -> BTreeSet<usize> {
+    selected
+        .iter()
+        .copied()
+        .filter_map(|idx| match idx.cmp(&removed_idx) {
+            std::cmp::Ordering::Less => Some(idx),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(idx - 1),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_selection_after_remove_drops_deleted_and_shifts_trailing() {
+        let selected: BTreeSet<usize> = [0, 2, 3, 5].into_iter().collect();
+        assert_eq!(
+            shift_selection_after_remove(&selected, 2),
+            [0, 2, 4].into_iter().collect()
+        );
+        assert_eq!(
+            shift_selection_after_remove(&selected, 0),
+            [1, 2, 4].into_iter().collect()
+        );
+        assert_eq!(shift_selection_after_remove(&selected, 10), selected);
+    }
+
+    #[test]
+    fn picker_page_range_clamps_bounds_and_slices_large_lists() {
+        assert_eq!(picker_page_range(0, 3, 200), (0, 1, 0, 0));
+        assert_eq!(picker_page_range(120, 0, 200), (0, 1, 0, 120));
+        assert_eq!(picker_page_range(550, 0, 200), (0, 3, 0, 200));
+        assert_eq!(picker_page_range(550, 1, 200), (1, 3, 200, 400));
+        assert_eq!(picker_page_range(550, 99, 200), (2, 3, 400, 550));
     }
 }

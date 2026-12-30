@@ -387,7 +387,7 @@ fn main() {
             ..Default::default()
         };
 
-        let queued_startup = bridge.borrow_mut().pending.pop_back();
+        let queued_startup = bridge.borrow_mut().pending.pop_front();
         let startup_path = initial_path.clone().or(queued_startup);
         let app_settings = startup_settings.clone();
 
@@ -401,7 +401,7 @@ fn main() {
                 let late_path = {
                     let mut state = bridge_for_ready.borrow_mut();
                     state.target = Some((cx.clone(), handle));
-                    state.pending.pop_back()
+                    state.pending.pop_front()
                 };
                 if let Some(path) = late_path {
                     let _ = handle.update(cx, |app, window, cx| {
