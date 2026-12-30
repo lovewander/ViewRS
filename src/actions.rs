@@ -107,9 +107,11 @@ pub fn register_keybindings(cx: &mut App) {
     let context = Some("ViewRs");
     let modal_context = Some("ViewRsModal");
     cx.bind_keys([
-        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及 Enter 确认（仅限删除确认框），彻底隔离画布单键与组合键。
+        // 模态弹窗（重命名/设置/打印/导出/编辑/删除确认等）仅保留 Esc 关闭及主/小键盘 Enter 确认，彻底隔离画布单键与组合键。
         KeyBinding::new("escape", Escape, modal_context),
         KeyBinding::new("enter", ConfirmDialog, modal_context),
+        KeyBinding::new("numpadenter", ConfirmDialog, modal_context),
+        KeyBinding::new("kp_enter", ConfirmDialog, modal_context),
         // 全局窗口关闭与退出应用（macOS Cmd+W / Cmd+Q，Windows/Linux Ctrl+W / Ctrl+Q）
         KeyBinding::new(sec!("w"), CloseWindow, None),
         KeyBinding::new(sec!("q"), QuitApp, None),

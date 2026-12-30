@@ -429,9 +429,23 @@ impl Render for ViewRsApp {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.handle_escape(w, cx)))
-            .on_action(cx.listener(|this, _: &ConfirmDialog, _, cx| {
-                if this.show_trash_confirm {
+            .on_action(cx.listener(|this, _: &ConfirmDialog, w, cx| {
+                if this.show_rename_dialog {
+                    // IME 组字态下（存在未上屏 marked_text）按回车用于上屏，跳过确认提交。
+                    if this.rename_marked_range.is_none() {
+                        this.confirm_rename(w, cx);
+                    }
+                } else if this.show_trash_confirm {
                     this.confirm_trash_current(cx);
+                } else if this.show_print_dialog {
+                    if this.print_show_picker {
+                        this.print_show_picker = false;
+                        cx.notify();
+                    } else {
+                        this.submit_print_job(w, cx);
+                    }
+                } else if this.show_export_dialog {
+                    this.submit_export_job(false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CopyImage, _, cx| {

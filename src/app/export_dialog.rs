@@ -224,7 +224,7 @@ impl ViewRsApp {
         }
     }
 
-    fn submit_export_job(&mut self, force_source_dir: bool, cx: &mut Context<Self>) {
+    pub(super) fn submit_export_job(&mut self, force_source_dir: bool, cx: &mut Context<Self>) {
         if self.export_submitting {
             return;
         }

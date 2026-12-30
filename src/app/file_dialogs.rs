@@ -129,7 +129,7 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old_path) = self.files.get(self.current_index).cloned() else {
             self.close_rename_dialog(window, cx);
             return;
@@ -283,7 +283,7 @@ impl ViewRsApp {
             self.close_rename_dialog(window, cx);
             return;
         }
-        if key == "enter" {
+        if matches!(key, "enter" | "numpadenter" | "kp_enter") {
             cx.stop_propagation();
             if self.rename_marked_range.is_none() {
                 self.confirm_rename(window, cx);
