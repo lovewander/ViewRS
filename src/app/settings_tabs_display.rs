@@ -1944,6 +1944,65 @@ impl ViewRsApp {
                                             cx.notify();
                                         },
                                     )),
+                            )
+                            .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .child(
+                                                svg()
+                                                    .path("icons/scan-text.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(rgb(palette.text_muted)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(palette.text_primary))
+                                                            .child(locale.pick(
+                                                                "连续识图",
+                                                                "連續辨識文字",
+                                                                "Continuous OCR",
+                                                                "連続 OCR",
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(rgb(palette.text_muted))
+                                                            .child(locale.pick(
+                                                                "关闭时切图退出，方向键选字",
+                                                                "關閉時切圖退出，方向鍵選字",
+                                                                "Off: exit on switch, arrows select text",
+                                                                "オフ：画像切替で終了、矢印キーで選択",
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(switch_pill(
+                                        "settings-ocr-continuous-toggle",
+                                        self.settings.ocr_continuous_mode,
+                                        |this, _, cx| {
+                                            this.settings.ocr_continuous_mode =
+                                                !this.settings.ocr_continuous_mode;
+                                            this.persist_settings();
+                                            cx.notify();
+                                        },
+                                    )),
                             ),
                     ),
             );
