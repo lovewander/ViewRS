@@ -244,6 +244,10 @@ impl Render for ViewRsApp {
         if scale_changed {
             self.display_scale_factor = cur_scale;
         }
+        let target_rem = px(self.settings.ui_font_scale.rem_size_px());
+        if (f32::from(window.rem_size()) - f32::from(target_rem)).abs() > 0.1 {
+            window.set_rem_size(target_rem);
+        }
 
         if self.pending_frameless_resize && self.frameless_fit_mode {
             self.pending_frameless_resize = false;

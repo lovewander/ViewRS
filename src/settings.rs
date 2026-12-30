@@ -390,6 +390,59 @@ impl StartupWindowMode {
     }
 }
 
+/// 界面全局文字大小档位（通过 GPUI `window.set_rem_size` 等比缩放所有 `rem` 字号与间距）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UiFontScale {
+    /// 小（紧凑，原 12px `text_xs`）。
+    Small,
+    /// 中（默认，约 13.1px，接近 Windows 11 / macOS 系统 UI 字号且不挤压控件）。
+    #[default]
+    Normal,
+    /// 大（约 14.25px）。
+    Large,
+}
+
+impl UiFontScale {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Normal, Self::Large];
+
+    #[must_use]
+    pub const fn rem_size_px(self) -> f32 {
+        match self {
+            Self::Small => 16.0,
+            Self::Normal => 17.0,
+            Self::Large => 18.5,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Small => locale.pick("小", "小", "Small", "小"),
+            Self::Normal => locale.pick("中", "中", "Medium", "中"),
+            Self::Large => locale.pick("大", "大", "Large", "大"),
+        }
+    }
+
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Normal => "normal",
+            Self::Large => "large",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "small" => Some(Self::Small),
+            "normal" | "default" | "medium" => Some(Self::Normal),
+            "large" | "xlarge" | "extra_large" | "extra-large" => Some(Self::Large),
+            _ => None,
+        }
+    }
+}
+
 /// 持久化记录的上次窗口矩形（逻辑像素）与最大化状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SavedWindowBounds {
@@ -500,6 +553,8 @@ pub struct AppSettings {
     pub print_duplex: PrintDuplex,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
+    /// 界面全局文字大小档位（默认 `Normal`，贴近系统 UI 字号）。
+    pub ui_font_scale: UiFontScale,
 }
 
 impl Default for AppSettings {
@@ -537,6 +592,7 @@ impl Default for AppSettings {
             print_color_mode: PrintColorMode::Auto,
             print_duplex: PrintDuplex::Simplex,
             language: LanguagePref::Auto,
+            ui_font_scale: UiFontScale::Normal,
         }
     }
 }
@@ -635,7 +691,8 @@ impl AppSettings {
              print_margin={}\n\
              print_color_mode={}\n\
              print_duplex={}\n\
-             language={}\n",
+             language={}\n\
+             ui_font_scale={}\n",
             self.dark_theme,
             self.show_checkerboard,
             self.show_filmstrip,
@@ -668,6 +725,7 @@ impl AppSettings {
             self.print_color_mode.as_key(),
             self.print_duplex.as_key(),
             self.language.as_key(),
+            self.ui_font_scale.as_key(),
         )
     }
 
@@ -856,6 +914,11 @@ impl AppSettings {
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
                         s.language = lang;
+                    }
+                }
+                "ui_font_scale" => {
+                    if let Some(f) = UiFontScale::from_key(val) {
+                        s.ui_font_scale = f;
                     }
                 }
                 _ => {}
@@ -1067,6 +1130,7 @@ mod tests {
             print_color_mode: PrintColorMode::Grayscale,
             print_duplex: PrintDuplex::LongEdge,
             language: LanguagePref::JaJp,
+            ui_font_scale: UiFontScale::Large,
         };
         let ini = custom.to_ini();
         let parsed = AppSettings::from_ini(&ini);
