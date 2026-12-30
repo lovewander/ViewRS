@@ -431,6 +431,7 @@ impl ViewRsApp {
             .id("export-left-panel")
             .w(px(300.0))
             .flex_shrink_0()
+            .min_h_0()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(rgb(palette.border_color))
@@ -842,7 +843,8 @@ impl ViewRsApp {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w_full()
             .max_w(px(860.0))
-            .max_h_full()
+            .h_full()
+            .max_h(px(640.0))
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
             .border_1()
@@ -854,6 +856,7 @@ impl ViewRsApp {
             .child(
                 div()
                     .h(px(52.0))
+                    .flex_shrink_0()
                     .px_5()
                     .border_b_1()
                     .border_color(rgb(palette.border_color))
@@ -887,10 +890,19 @@ impl ViewRsApp {
                             ),
                     ),
             )
-            .child(div().flex().min_h(px(420.0)).child(left).child(right))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .child(left)
+                    .child(right),
+            )
             .child(
                 div()
                     .h(px(58.0))
+                    .flex_shrink_0()
                     .px_5()
                     .border_t_1()
                     .border_color(rgb(palette.border_color))
