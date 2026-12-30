@@ -301,10 +301,11 @@ fn dispatch_open_path(async_app: AsyncApp, handle: WindowHandle<ViewRsApp>, path
 fn main() {
     env_logger::init();
     let initial_path: Option<PathBuf> = env::args_os().nth(1).map(PathBuf::from);
+    // 仅在启动阶段读取一次设置并复用，避免主线程重复读盘。
+    let startup_settings = settings::load_settings();
     #[cfg(not(target_os = "macos"))]
     let single_instance_server = {
-        let startup_settings_early = settings::load_settings();
-        if startup_settings_early.single_instance {
+        if startup_settings.single_instance {
             if single_instance::try_forward_to_existing(initial_path.as_deref()) {
                 return;
             }
@@ -313,6 +314,19 @@ fn main() {
             None
         }
     };
+
+    // 若命令行携带图片文件，立即在后台线程与 GPUI/DirectX 窗口初始化并行预解码，
+    // 既让主线程毫秒级进入 Win32 消息循环（消除 Windows 启动鼠标蓝圈），又实现首帧零延迟上屏。
+    let predecode_handle = initial_path
+        .as_ref()
+        .filter(|p| p.is_file())
+        .cloned()
+        .map(|path| {
+            std::thread::spawn(move || {
+                let res = decoder::decode_file(&path).ok().map(std::sync::Arc::new);
+                (path, res)
+            })
+        });
 
     let bridge = Rc::new(RefCell::new(OpenUrlBridge {
         pending: VecDeque::new(),
@@ -350,7 +364,6 @@ fn main() {
             cx.quit();
         });
 
-        let startup_settings = settings::load_settings();
         let (window_bounds, display_id) = resolve_startup_window_bounds(
             startup_settings.startup_window_mode,
             startup_settings.saved_window_bounds,
@@ -376,9 +389,10 @@ fn main() {
 
         let queued_startup = bridge.borrow_mut().pending.pop_back();
         let startup_path = initial_path.clone().or(queued_startup);
+        let app_settings = startup_settings.clone();
 
         let open_task = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| ViewRsApp::new(startup_path, window, cx))
+            cx.new(|cx| ViewRsApp::new(app_settings, window, cx))
         });
 
         let bridge_for_ready = Rc::clone(&bridge);
@@ -395,6 +409,24 @@ fn main() {
                         window.activate_window();
                     });
                     cx.update(|cx| cx.activate(true));
+                } else if let Some(path) = startup_path {
+                    if let Some(join_handle) = predecode_handle {
+                        let predecoded = cx
+                            .background_executor()
+                            .spawn(async move { join_handle.join().ok() })
+                            .await;
+                        if let Some((pre_path, Some(decoded))) = predecoded {
+                            let _ = handle.update(cx, |app, _, _| {
+                                app.seed_predecoded(pre_path, decoded);
+                            });
+                        }
+                    }
+                    let _ = handle.update(cx, |app, window, cx| {
+                        // 仅当窗口尚未被用户手动打开其他图片时才加载启动参数图，避免竞态覆盖。
+                        if !app.has_open_files() {
+                            app.open_path(&path, window, cx);
+                        }
+                    });
                 }
                 #[cfg(not(target_os = "macos"))]
                 if let Some(server) = single_instance_server {

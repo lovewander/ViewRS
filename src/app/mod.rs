@@ -44,7 +44,7 @@ use crate::metadata::ImageMetadata;
 use crate::ocr::{OcrLanguage, OcrLineBox};
 use crate::print;
 use crate::scanner;
-use crate::settings::{self, AppSettings, ToolbarWakeMode, TransitionMode};
+use crate::settings::{AppSettings, ToolbarWakeMode, TransitionMode};
 use crate::updater::{self, UpdateInfo};
 use crate::viewer::Viewport;
 
@@ -231,8 +231,8 @@ impl ViewRsApp {
         Locale::resolve(self.settings.language)
     }
 
-    /// 创建主视图，可选传入启动时命令行指定的图片或目录路径。
-    pub fn new(initial_path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// 创建主视图（零磁盘阻塞，立即完成轻量状态构造以让系统消息循环毫秒级就绪）。
+    pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cache = ImageCache::default();
         let preloader = Preloader::new(cache.clone());
         let thumbs = ThumbnailCache::default();
@@ -242,7 +242,6 @@ impl ViewRsApp {
         let rename_focus = cx.focus_handle();
         let viewport_size = current_viewport_size(window);
         let display_scale_factor = window.scale_factor().max(1.0);
-        let settings = settings::load_settings();
         let theme = if settings.dark_theme {
             ThemeMode::Dark
         } else {
@@ -421,9 +420,6 @@ impl ViewRsApp {
                 })
                 .detach();
         }
-        if let Some(path) = initial_path {
-            app.open_path(&path, window, cx);
-        }
         app.schedule_auto_update_check(cx);
 
         let weak = cx.entity().downgrade();
@@ -438,6 +434,17 @@ impl ViewRsApp {
 
         window.focus(&app.focus_handle, cx);
         app
+    }
+
+    /// 注入冷启动阶段后台并行预解码完成的图片，避免首次 `open_path` 阻塞主线程。
+    pub fn seed_predecoded(&self, path: PathBuf, decoded: Arc<DecodedImage>) {
+        self.cache.insert_decoded(path, decoded);
+    }
+
+    /// 当前窗口是否已打开任何图片文件。
+    #[must_use]
+    pub fn has_open_files(&self) -> bool {
+        !self.files.is_empty()
     }
 
     /// 打开指定图片或文件夹路径（错峰异步扫描，确保数万文件超大目录也能毫秒级首图秒开）。
