@@ -325,12 +325,20 @@ impl Render for ViewRsApp {
             }))
             .on_action(cx.listener(|this, _: &PrevImage, _, cx| {
                 if !this.has_modal_dialog() {
-                    this.step_image(-1, cx);
+                    if this.show_ocr_panel && !this.settings.ocr_continuous_mode {
+                        this.move_ocr_cursor(-1, 0, false, cx);
+                    } else {
+                        this.step_image(-1, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &NextImage, _, cx| {
                 if !this.has_modal_dialog() {
-                    this.step_image(1, cx);
+                    if this.show_ocr_panel && !this.settings.ocr_continuous_mode {
+                        this.move_ocr_cursor(1, 0, false, cx);
+                    } else {
+                        this.step_image(1, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &FirstImage, _, cx| {
@@ -550,6 +558,34 @@ impl Render for ViewRsApp {
                         this.start_thumb_watcher(w, cx);
                     }
                     cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if this.has_modal_dialog()
+                    || !this.show_ocr_panel
+                    || this.settings.ocr_continuous_mode
+                {
+                    return;
+                }
+                let shift = event.keystroke.modifiers.shift;
+                match event.keystroke.key.as_str() {
+                    "left" => {
+                        this.move_ocr_cursor(-1, 0, shift, cx);
+                        cx.stop_propagation();
+                    }
+                    "right" => {
+                        this.move_ocr_cursor(1, 0, shift, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        this.move_ocr_cursor(0, -1, shift, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.move_ocr_cursor(0, 1, shift, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 }
             }))
             .on_pinch(cx.listener(Self::on_pinch))

@@ -43,6 +43,11 @@ pub struct OcrLineBox {
     pub w: f32,
     /// 归一化高度（`0.0..=1.0`）。
     pub h: f32,
+    /// 文字行倾斜角（屏幕坐标顺时针为正，单位：度；水平为 `0.0`）。
+    pub angle_deg: f32,
+    /// `true` 表示 `x/y/w/h` 位于绕图片中心拉直后的坐标系（Windows WinRT OCR 行为），
+    /// 需绕整张图片中心旋转回原图；`false` 表示位于原图坐标系绕行中心旋转。
+    pub pivot_image_center: bool,
     /// 该行内按阅读顺序排列的字符级坐标（供类输入框的自由字符划选与高亮蒙版使用）。
     pub glyphs: Vec<OcrGlyph>,
 }
@@ -355,6 +360,14 @@ fn recognize_windows(image: &RgbaImage, language_tag: Option<&str>) -> Result<Oc
         .join()
         .map_err(|e| format!("系统 OCR 识别失败：{e}"))?;
 
+    let text_angle_deg = result
+        .TextAngle()
+        .ok()
+        .and_then(|r| r.Value().ok())
+        .map(|deg| deg as f32)
+        .filter(|deg| deg.is_finite() && deg.abs() <= 45.0)
+        .unwrap_or(0.0);
+
     let mut lines = Vec::new();
     let inv_w = 1.0_f32 / (w.max(1) as f32);
     let inv_h = 1.0_f32 / (h.max(1) as f32);
@@ -416,6 +429,8 @@ fn recognize_windows(image: &RgbaImage, language_tag: Option<&str>) -> Result<Oc
                 y: ny,
                 w: nw,
                 h: nh,
+                angle_deg: text_angle_deg,
+                pivot_image_center: true,
                 glyphs,
             });
         }
@@ -469,8 +484,11 @@ do {
         if let candidate = obs.topCandidates(1).first {
             let b = obs.boundingBox
             let topY = 1.0 - b.origin.y - b.size.height
+            let dx = obs.topRight.x - obs.topLeft.x
+            let dy = (1.0 - obs.topRight.y) - (1.0 - obs.topLeft.y)
+            let angleDeg = atan2(dy, dx) * 180.0 / .pi
             let safeText = candidate.string.replacingOccurrences(of: "\t", with: " ")
-            print("\(b.origin.x)\t\(topY)\t\(b.size.width)\t\(b.size.height)\t\(safeText)")
+            print("\(b.origin.x)\t\(topY)\t\(b.size.width)\t\(b.size.height)\t\(angleDeg)\t\(safeText)")
         }
     }
 } catch {
@@ -499,11 +517,17 @@ do {
     let lines = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|raw_line| {
-            let mut parts = raw_line.splitn(5, '\t');
+            let mut parts = raw_line.splitn(6, '\t');
             let x = parts.next()?.parse::<f32>().ok()?.clamp(0.0, 1.0);
             let y = parts.next()?.parse::<f32>().ok()?.clamp(0.0, 1.0);
             let w = parts.next()?.parse::<f32>().ok()?.clamp(0.005, 1.0);
             let h = parts.next()?.parse::<f32>().ok()?.clamp(0.005, 1.0);
+            let angle_deg = parts
+                .next()?
+                .parse::<f32>()
+                .ok()
+                .filter(|d| d.is_finite() && d.abs() <= 45.0)
+                .unwrap_or(0.0);
             let text = clean_cjk_line_spaces(parts.next()?);
             if text.is_empty() {
                 return None;
@@ -515,6 +539,8 @@ do {
                 y,
                 w,
                 h,
+                angle_deg,
+                pivot_image_center: false,
                 glyphs,
             })
         })
@@ -580,6 +606,8 @@ fn recognize_linux(image: &RgbaImage, language_tag: Option<&str>) -> Result<OcrO
             y: 0.0,
             w: 0.0,
             h: 0.0,
+            angle_deg: 0.0,
+            pivot_image_center: false,
             glyphs: Vec::new(),
         })
         .collect();

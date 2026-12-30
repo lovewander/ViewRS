@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb, rgba, svg,
+    MouseMoveEvent, ParentElement, PathBuilder, StatefulInteractiveElement, Styled,
+    canvas as gpui_canvas, div, point, px, rgb, rgba, svg,
 };
 
 use super::ViewRsApp;
@@ -43,6 +44,37 @@ fn char_kind(c: char) -> CharKind {
     }
 }
 
+/// 将点 `(x, y)` 绕 `(cx, cy)` 旋转 `angle_rad` 弧度（屏幕坐标顺时针为正）。
+#[inline]
+fn rotate_point(x: f32, y: f32, cx: f32, cy: f32, angle_rad: f32) -> (f32, f32) {
+    if angle_rad.abs() < 1e-4 {
+        return (x, y);
+    }
+    let (s, c) = angle_rad.sin_cos();
+    let dx = x - cx;
+    let dy = y - cy;
+    (cx + dx * c - dy * s, cy + dx * s + dy * c)
+}
+
+/// 生成绕行中心 `(cx, cy)` 旋转 `angle_rad` 后的矩形四顶点。
+#[inline]
+fn rotated_rect_corners(
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    cx: f32,
+    cy: f32,
+    angle_rad: f32,
+) -> [(f32, f32); 4] {
+    [
+        rotate_point(left, top, cx, cy, angle_rad),
+        rotate_point(right, top, cx, cy, angle_rad),
+        rotate_point(right, bottom, cx, cy, angle_rad),
+        rotate_point(left, bottom, cx, cy, angle_rad),
+    ]
+}
+
 /// 在指定行内根据归一化水平坐标 `nx` 找到最接近的字符光标边界 `0..=glyphs.len()`。
 fn caret_offset_in_line(line: &OcrLineBox, nx: f32) -> usize {
     for (idx, g) in line.glyphs.iter().enumerate() {
@@ -53,34 +85,78 @@ fn caret_offset_in_line(line: &OcrLineBox, nx: f32) -> usize {
     line.glyphs.len()
 }
 
-/// 按下左键时的命中探测：仅当指针落在某行文字热区（含轻微垂直容差）内时返回 `(line_idx, char_offset)`。
-fn hit_test_line_at(lines: &[OcrLineBox], nx: f32, ny: f32) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, f32)> = None;
+/// 返回该行在像素空间下的旋转枢轴 `(pivot_x, pivot_y)`。
+#[inline]
+fn line_rotation_pivot_px(line: &OcrLineBox, safe_w: f32, safe_h: f32) -> (f32, f32) {
+    if line.pivot_image_center {
+        (safe_w * 0.5, safe_h * 0.5)
+    } else {
+        (
+            (line.x + line.w * 0.5) * safe_w,
+            (line.y + line.h * 0.5) * safe_h,
+        )
+    }
+}
+
+/// 将归一化点 `(nx, ny)` 按像素空间反旋转回该行的局部归一化坐标 `(lx, ly)`。
+#[inline]
+fn unrotate_norm_point(
+    line: &OcrLineBox,
+    nx: f32,
+    ny: f32,
+    safe_w: f32,
+    safe_h: f32,
+) -> (f32, f32) {
+    let angle_rad = -line.angle_deg.to_radians();
+    if angle_rad.abs() < 1e-4 {
+        return (nx, ny);
+    }
+    let (piv_x, piv_y) = line_rotation_pivot_px(line, safe_w, safe_h);
+    let (px_x, px_y) = rotate_point(nx * safe_w, ny * safe_h, piv_x, piv_y, angle_rad);
+    (px_x / safe_w.max(1.0), px_y / safe_h.max(1.0))
+}
+
+/// 按下左键时的命中探测：先在像素空间将指针反旋转回该行局部坐标系，再判断热区。
+fn hit_test_line_at(
+    lines: &[OcrLineBox],
+    nx: f32,
+    ny: f32,
+    safe_w: f32,
+    safe_h: f32,
+) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, f32, f32)> = None;
     for (idx, line) in lines.iter().enumerate() {
         if line.glyphs.is_empty() || line.w <= 0.0 || line.h <= 0.0 {
             continue;
         }
+        let cy = line.y + line.h * 0.5;
+        let (lx, ly) = unrotate_norm_point(line, nx, ny, safe_w, safe_h);
         let pad_y = (line.h * 0.45).max(0.012);
         let pad_x = 0.02;
-        if ny >= line.y - pad_y
-            && ny <= line.y + line.h + pad_y
-            && nx >= line.x - pad_x
-            && nx <= line.x + line.w + pad_x
+        if ly >= line.y - pad_y
+            && ly <= line.y + line.h + pad_y
+            && lx >= line.x - pad_x
+            && lx <= line.x + line.w + pad_x
         {
-            let cy = line.y + line.h * 0.5;
-            let dist = (ny - cy).abs();
-            if best.is_none_or(|(_, d)| dist < d) {
-                best = Some((idx, dist));
+            let dist = (ly - cy).abs();
+            if best.is_none_or(|(_, d, _)| dist < d) {
+                best = Some((idx, dist, lx));
             }
         }
     }
-    let (line_idx, _) = best?;
-    let offset = caret_offset_in_line(&lines[line_idx], nx);
+    let (line_idx, _, lx) = best?;
+    let offset = caret_offset_in_line(&lines[line_idx], lx);
     Some((line_idx, offset))
 }
 
 /// 拖拽划选过程中的最近光标探测：跨行、越界时也能平滑连续更新选中终点。
-fn nearest_caret(lines: &[OcrLineBox], nx: f32, ny: f32) -> Option<(usize, usize)> {
+fn nearest_caret(
+    lines: &[OcrLineBox],
+    nx: f32,
+    ny: f32,
+    safe_w: f32,
+    safe_h: f32,
+) -> Option<(usize, usize)> {
     let valid: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -91,50 +167,58 @@ fn nearest_caret(lines: &[OcrLineBox], nx: f32, ny: f32) -> Option<(usize, usize
         return None;
     }
 
-    // 优先找垂直方向直接命中的行；若有多行在同一水平带，选水平更近的那一行。
-    let mut direct: Option<(usize, f32)> = None;
+    // 优先找垂直方向直接命中的行（在像素空间反旋转到各行局部坐标系后判断）。
+    let mut direct: Option<(usize, f32, f32)> = None;
     for &idx in &valid {
         let l = &lines[idx];
+        let cy = l.y + l.h * 0.5;
+        let (lx, ly) = unrotate_norm_point(l, nx, ny, safe_w, safe_h);
         let pad_y = (l.h * 0.35).max(0.008);
-        if ny >= l.y - pad_y && ny <= l.y + l.h + pad_y {
-            let h_dist = if nx < l.x {
-                l.x - nx
-            } else if nx > l.x + l.w {
-                nx - (l.x + l.w)
+        if ly >= l.y - pad_y && ly <= l.y + l.h + pad_y {
+            let h_dist = if lx < l.x {
+                l.x - lx
+            } else if lx > l.x + l.w {
+                lx - (l.x + l.w)
             } else {
                 0.0
             };
-            let v_dist = (ny - (l.y + l.h * 0.5)).abs();
+            let v_dist = (ly - cy).abs();
             let score = h_dist + v_dist * 0.5;
-            if direct.is_none_or(|(_, s)| score < s) {
-                direct = Some((idx, score));
+            if direct.is_none_or(|(_, s, _)| score < s) {
+                direct = Some((idx, score, lx));
             }
         }
     }
-    if let Some((idx, _)) = direct {
-        return Some((idx, caret_offset_in_line(&lines[idx], nx)));
+    if let Some((idx, _, lx)) = direct {
+        return Some((idx, caret_offset_in_line(&lines[idx], lx)));
     }
 
     // 否则按垂直距离找最近行；完全在最上方/最下方时自动吸附到首尾。
     let first = valid[0];
     let last = *valid.last().unwrap_or(&first);
-    if ny < lines[first].y {
+    let (_, first_ly) = unrotate_norm_point(&lines[first], nx, ny, safe_w, safe_h);
+    let (_, last_ly) = unrotate_norm_point(&lines[last], nx, ny, safe_w, safe_h);
+    if first_ly < lines[first].y {
         return Some((first, 0));
     }
-    if ny > lines[last].y + lines[last].h {
+    if last_ly > lines[last].y + lines[last].h {
         return Some((last, lines[last].glyphs.len()));
     }
     let mut nearest = first;
+    let mut nearest_lx = nx;
     let mut min_dist = f32::INFINITY;
     for &idx in &valid {
-        let cy = lines[idx].y + lines[idx].h * 0.5;
-        let d = (ny - cy).abs();
+        let l = &lines[idx];
+        let cy = l.y + l.h * 0.5;
+        let (lx, ly) = unrotate_norm_point(l, nx, ny, safe_w, safe_h);
+        let d = (ly - cy).abs();
         if d < min_dist {
             min_dist = d;
             nearest = idx;
+            nearest_lx = lx;
         }
     }
-    Some((nearest, caret_offset_in_line(&lines[nearest], nx)))
+    Some((nearest, caret_offset_in_line(&lines[nearest], nearest_lx)))
 }
 
 /// 双击选词：按字符类别向左右扩展连续词边界。
@@ -280,16 +364,184 @@ impl ViewRsApp {
         }
     }
 
-    /// 切图或旋转时同步 OCR 状态：若处于实况文本模式则自动识别新画面，否则清空旧结果。
+    /// 切图或旋转时同步 OCR 状态：
+    /// - 连续识图模式（`ocr_continuous_mode == true`）下自动识别新画面；
+    /// - 默认单点识图模式下切图自动退出识别模式。
     pub(super) fn on_image_changed_for_ocr(&mut self, cx: &mut Context<Self>) {
         self.ocr_generation = self.ocr_generation.wrapping_add(1);
         self.ocr_loading = false;
         self.ocr_lines.clear();
         self.ocr_source_path = None;
         self.clear_ocr_selection();
+        if !self.settings.ocr_continuous_mode {
+            self.show_ocr_panel = false;
+            return;
+        }
         if self.show_ocr_panel && self.current_image.is_some() {
             self.start_ocr_recognition(cx);
         }
+    }
+
+    /// 单点识图模式下使用方向键移动/框选文字光标：
+    /// - `extend == false`：移动光标并高亮当前单个字符；
+    /// - `extend == true`（按住 `Shift`）：保持锚点不变，连续扩展选区。
+    pub(super) fn move_ocr_cursor(
+        &mut self,
+        dx: isize,
+        dy: isize,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.show_ocr_panel || self.ocr_lines.is_empty() {
+            return;
+        }
+        let valid: Vec<usize> = self
+            .ocr_lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| !l.glyphs.is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        if valid.is_empty() {
+            return;
+        }
+
+        let has_selection = self.ocr_sel_anchor.is_some() && self.ocr_sel_focus.is_some();
+        if !has_selection {
+            let (start_line, start_ch) = if dx < 0 || dy < 0 {
+                let last = *valid.last().unwrap_or(&valid[0]);
+                (last, self.ocr_lines[last].glyphs.len().saturating_sub(1))
+            } else {
+                (valid[0], 0)
+            };
+            let end = (start_ch + 1).min(self.ocr_lines[start_line].glyphs.len());
+            self.ocr_sel_anchor = Some((start_line, start_ch));
+            self.ocr_sel_focus = Some((start_line, end));
+            self.ocr_selecting = false;
+            cx.notify();
+            return;
+        }
+
+        // 无 Shift 移动：从当前选区起点/终点逐字移动，不跳字；
+        // 按住 Shift 扩选：从当前焦点边界（focus）按光标边界连续扩展或回退。
+        let (cur_line, cur_pos) = if extend {
+            self.ocr_sel_focus.unwrap_or((valid[0], 0))
+        } else {
+            let a = self.ocr_sel_anchor.unwrap_or((valid[0], 0));
+            let b = self.ocr_sel_focus.unwrap_or(a);
+            if a <= b {
+                if dx < 0 || dy < 0 {
+                    a
+                } else {
+                    (b.0, b.1.saturating_sub(1))
+                }
+            } else if dx < 0 || dy < 0 {
+                b
+            } else {
+                (a.0, a.1.saturating_sub(1))
+            }
+        };
+
+        let cur_pos_in_valid = valid.iter().position(|&i| i == cur_line).unwrap_or(0);
+
+        if extend {
+            let (next_line, next_boundary) = if dx != 0 {
+                let len = self.ocr_lines[cur_line].glyphs.len();
+                if dx < 0 {
+                    if cur_pos > 0 {
+                        (cur_line, cur_pos - 1)
+                    } else if cur_pos_in_valid > 0 {
+                        let prev_l = valid[cur_pos_in_valid - 1];
+                        (prev_l, self.ocr_lines[prev_l].glyphs.len())
+                    } else {
+                        (cur_line, 0)
+                    }
+                } else if cur_pos < len {
+                    (cur_line, cur_pos + 1)
+                } else if cur_pos_in_valid + 1 < valid.len() {
+                    let next_l = valid[cur_pos_in_valid + 1];
+                    (next_l, 1.min(self.ocr_lines[next_l].glyphs.len()))
+                } else {
+                    (cur_line, len)
+                }
+            } else {
+                let target_pos =
+                    (cur_pos_in_valid as isize + dy).clamp(0, (valid.len() - 1) as isize) as usize;
+                let target_l = valid[target_pos];
+                let ref_idx = cur_pos
+                    .saturating_sub(1)
+                    .min(self.ocr_lines[cur_line].glyphs.len().saturating_sub(1));
+                let cur_x = self.ocr_lines[cur_line]
+                    .glyphs
+                    .get(ref_idx)
+                    .map(|g| g.x + g.w * 0.5)
+                    .unwrap_or(0.0);
+                let mut best_ch = 0usize;
+                let mut best_d = f32::INFINITY;
+                for (i, g) in self.ocr_lines[target_l].glyphs.iter().enumerate() {
+                    let d = ((g.x + g.w * 0.5) - cur_x).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best_ch = i;
+                    }
+                }
+                let boundary = if dy > 0 {
+                    (best_ch + 1).min(self.ocr_lines[target_l].glyphs.len())
+                } else {
+                    best_ch
+                };
+                (target_l, boundary)
+            };
+            self.ocr_sel_focus = Some((next_line, next_boundary));
+        } else {
+            let (next_line, next_ch) = if dx != 0 {
+                let len = self.ocr_lines[cur_line].glyphs.len();
+                if dx < 0 {
+                    if cur_pos > 0 {
+                        (cur_line, cur_pos - 1)
+                    } else if cur_pos_in_valid > 0 {
+                        let prev_l = valid[cur_pos_in_valid - 1];
+                        (
+                            prev_l,
+                            self.ocr_lines[prev_l].glyphs.len().saturating_sub(1),
+                        )
+                    } else {
+                        (cur_line, 0)
+                    }
+                } else if cur_pos + 1 < len {
+                    (cur_line, cur_pos + 1)
+                } else if cur_pos_in_valid + 1 < valid.len() {
+                    let next_l = valid[cur_pos_in_valid + 1];
+                    (next_l, 0)
+                } else {
+                    (cur_line, len.saturating_sub(1))
+                }
+            } else {
+                let target_pos =
+                    (cur_pos_in_valid as isize + dy).clamp(0, (valid.len() - 1) as isize) as usize;
+                let target_l = valid[target_pos];
+                let cur_x = self.ocr_lines[cur_line]
+                    .glyphs
+                    .get(cur_pos.min(self.ocr_lines[cur_line].glyphs.len().saturating_sub(1)))
+                    .map(|g| g.x + g.w * 0.5)
+                    .unwrap_or(0.0);
+                let mut best_ch = 0usize;
+                let mut best_d = f32::INFINITY;
+                for (i, g) in self.ocr_lines[target_l].glyphs.iter().enumerate() {
+                    let d = ((g.x + g.w * 0.5) - cur_x).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best_ch = i;
+                    }
+                }
+                (target_l, best_ch)
+            };
+            let end = (next_ch + 1).min(self.ocr_lines[next_line].glyphs.len());
+            self.ocr_sel_anchor = Some((next_line, next_ch));
+            self.ocr_sel_focus = Some((next_line, end));
+        }
+        self.ocr_selecting = false;
+        cx.notify();
     }
 
     /// 切换 OCR 识别语言（自动 → 已安装语言依次循环）并重新识别。
@@ -437,15 +689,15 @@ impl ViewRsApp {
         } else {
             0x0b0b0c
         };
-        // 三层 macOS 实况文本视觉层次：
-        // 1) 整图轻压暗蒙层（约 22% 半透明黑），明确进入选字模式并压低原图背景干扰；
-        // 2) 未选中文字区柔和浅蓝微高亮（无粗框线），一眼看清可划选区域；
-        // 3) 已选中字符高对比度 macOS 蓝色选中蒙版，选中与未选中层次分明且不挡字。
-        let backdrop_scrim = 0x0000_0038_u32;
-        let text_hint_idle = 0x4da3_ff30_u32;
-        let text_hint_dimmed = 0x4da3_ff1c_u32;
-        let text_hint_hover = 0x4da3_ff46_u32;
-        let selection_mask = 0x2b7f_ff72_u32;
+        // 三层加强对比 OCR 视觉层次（Windows / macOS 双端统一）：
+        // 1) 整图明显压暗蒙层（约 39% 半透明黑），把背景压下去突出文字；
+        // 2) 未选中文字区使用明亮半透明白底 + 柔和细描边，并按 `angle_deg` 倾斜贴合文字；
+        // 3) 已选中字符使用高对比度鲜明蓝倾斜蒙版，选中与未选中一眼区分。
+        let backdrop_scrim = 0x0000_0064_u32;
+        let text_hint_idle = 0xffff_ff48_u32;
+        let text_hint_dimmed = 0xffff_ff24_u32;
+        let text_hint_border = 0xffff_ff78_u32;
+        let selection_mask = 0x2b7f_ff9e_u32;
 
         let (orig_x, orig_y) = frame_origin;
         let safe_w = frame_w.max(1.0);
@@ -462,7 +714,9 @@ impl ViewRsApp {
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     let nx = ((f32::from(event.position.x) - orig_x) / safe_w).clamp(0.0, 1.0);
                     let ny = ((f32::from(event.position.y) - orig_y) / safe_h).clamp(0.0, 1.0);
-                    if let Some((li, ch)) = hit_test_line_at(&this.ocr_lines, nx, ny) {
+                    if let Some((li, ch)) =
+                        hit_test_line_at(&this.ocr_lines, nx, ny, safe_w, safe_h)
+                    {
                         cx.stop_propagation();
                         match event.click_count {
                             3.. => {
@@ -505,7 +759,7 @@ impl ViewRsApp {
                 }
                 let nx = ((f32::from(event.position.x) - orig_x) / safe_w).clamp(0.0, 1.0);
                 let ny = ((f32::from(event.position.y) - orig_y) / safe_h).clamp(0.0, 1.0);
-                if let Some(caret) = nearest_caret(&this.ocr_lines, nx, ny)
+                if let Some(caret) = nearest_caret(&this.ocr_lines, nx, ny, safe_w, safe_h)
                     && this.ocr_sel_focus != Some(caret)
                 {
                     this.ocr_sel_focus = Some(caret);
@@ -538,44 +792,27 @@ impl ViewRsApp {
                 }),
             );
 
-        // 1) 为每行识别文字铺设柔和半透明微高亮底色 + I-beam 文本光标（无粗硬蓝框）
-        for (idx, line) in self.ocr_lines.iter().enumerate() {
+        // 1) 收集需要绘制的旋转文字高亮四边形（底色 + 细描边）与选中区四边形
+        let mut line_quads: Vec<[(f32, f32); 4]> = Vec::new();
+        let mut sel_quads: Vec<[(f32, f32); 4]> = Vec::new();
+        let mut last_sel_rect: Option<(f32, f32, f32, f32)> = None;
+
+        for line in &self.ocr_lines {
             if line.glyphs.is_empty() || line.w <= 0.0 || line.h <= 0.0 {
                 continue;
             }
-            let pad = 2.5_f32;
-            let bx = (line.x * safe_w - pad).max(0.0);
-            let by = (line.y * safe_h - pad).max(0.0);
-            let bw = (line.w * safe_w + pad * 2.0).clamp(10.0, (safe_w - bx).max(10.0));
-            let bh = (line.h * safe_h + pad * 2.0).clamp(10.0, (safe_h - by).max(10.0));
-
-            layer = layer.child(
-                div()
-                    .id(("ocr-text-hit", idx))
-                    .absolute()
-                    .left(px(bx))
-                    .top(px(by))
-                    .w(px(bw))
-                    .h(px(bh))
-                    .rounded(px(4.0))
-                    .cursor_text()
-                    .bg(rgba(if selection.is_none() {
-                        text_hint_idle
-                    } else {
-                        text_hint_dimmed
-                    }))
-                    .hover(move |s| {
-                        if selection.is_none() {
-                            s.bg(rgba(text_hint_hover))
-                        } else {
-                            s.bg(rgba(text_hint_idle))
-                        }
-                    }),
-            );
+            let pad = 3.0_f32;
+            let (piv_x, piv_y) = line_rotation_pivot_px(line, safe_w, safe_h);
+            let left = line.x * safe_w - pad;
+            let top = line.y * safe_h - pad;
+            let right = (line.x + line.w) * safe_w + pad;
+            let bottom = (line.y + line.h) * safe_h + pad;
+            let angle_rad = line.angle_deg.to_radians();
+            line_quads.push(rotated_rect_corners(
+                left, top, right, bottom, piv_x, piv_y, angle_rad,
+            ));
         }
 
-        // 2) 渲染精确到字符的高对比度半透明蓝色选中蒙版（完全类似输入框 / macOS 实况文本）
-        let mut last_sel_rect: Option<(f32, f32, f32, f32)> = None;
         if let Some(((sl, sc), (el, ec))) = selection {
             for li in sl..=el {
                 let Some(line) = self.ocr_lines.get(li) else {
@@ -592,27 +829,86 @@ impl ViewRsApp {
                 }
                 let first_g = &line.glyphs[c0];
                 let last_g = &line.glyphs[c1 - 1];
-                let pad_y = 2.0_f32;
-                let sx = (first_g.x * safe_w).clamp(0.0, safe_w);
-                let ex = ((last_g.x + last_g.w) * safe_w).clamp(sx + 2.0, safe_w);
-                let sy = (line.y * safe_h - pad_y).max(0.0);
-                let sh = (line.h * safe_h + pad_y * 2.0).clamp(10.0, (safe_h - sy).max(10.0));
-                let sw = (ex - sx).max(4.0);
-                last_sel_rect = Some((sx, sy, sw, sh));
+                let pad_y = 2.5_f32;
+                let (piv_x, piv_y) = line_rotation_pivot_px(line, safe_w, safe_h);
+                let left = (first_g.x * safe_w).clamp(0.0, safe_w);
+                let right = ((last_g.x + last_g.w) * safe_w).clamp(left + 2.0, safe_w);
+                let top = line.y * safe_h - pad_y;
+                let bottom = (line.y + line.h) * safe_h + pad_y;
+                let angle_rad = line.angle_deg.to_radians();
+                let corners =
+                    rotated_rect_corners(left, top, right, bottom, piv_x, piv_y, angle_rad);
+                sel_quads.push(corners);
 
-                layer = layer.child(
-                    div()
-                        .absolute()
-                        .left(px(sx))
-                        .top(px(sy))
-                        .w(px(sw))
-                        .h(px(sh))
-                        .rounded(px(3.0))
-                        .cursor_text()
-                        .bg(rgba(selection_mask)),
-                );
+                let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+                let max_x = corners
+                    .iter()
+                    .map(|p| p.0)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+                let max_y = corners
+                    .iter()
+                    .map(|p| p.1)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                last_sel_rect = Some((
+                    min_x.clamp(0.0, safe_w),
+                    min_y.clamp(0.0, safe_h),
+                    (max_x - min_x).max(4.0),
+                    (max_y - min_y).max(10.0),
+                ));
             }
         }
+
+        let hint_fill = if selection.is_none() {
+            text_hint_idle
+        } else {
+            text_hint_dimmed
+        };
+
+        layer = layer.child(
+            gpui_canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _cx| {
+                    let ox = f32::from(bounds.origin.x);
+                    let oy = f32::from(bounds.origin.y);
+                    for corners in &line_quads {
+                        let mut fill_b = PathBuilder::fill();
+                        fill_b.move_to(point(px(ox + corners[0].0), px(oy + corners[0].1)));
+                        fill_b.line_to(point(px(ox + corners[1].0), px(oy + corners[1].1)));
+                        fill_b.line_to(point(px(ox + corners[2].0), px(oy + corners[2].1)));
+                        fill_b.line_to(point(px(ox + corners[3].0), px(oy + corners[3].1)));
+                        fill_b.close();
+                        if let Ok(path) = fill_b.build() {
+                            window.paint_path(path, rgba(hint_fill));
+                        }
+
+                        let mut stroke_b = PathBuilder::stroke(px(1.0));
+                        stroke_b.move_to(point(px(ox + corners[0].0), px(oy + corners[0].1)));
+                        stroke_b.line_to(point(px(ox + corners[1].0), px(oy + corners[1].1)));
+                        stroke_b.line_to(point(px(ox + corners[2].0), px(oy + corners[2].1)));
+                        stroke_b.line_to(point(px(ox + corners[3].0), px(oy + corners[3].1)));
+                        stroke_b.close();
+                        if let Ok(path) = stroke_b.build() {
+                            window.paint_path(path, rgba(text_hint_border));
+                        }
+                    }
+
+                    for corners in &sel_quads {
+                        let mut fill_b = PathBuilder::fill();
+                        fill_b.move_to(point(px(ox + corners[0].0), px(oy + corners[0].1)));
+                        fill_b.line_to(point(px(ox + corners[1].0), px(oy + corners[1].1)));
+                        fill_b.line_to(point(px(ox + corners[2].0), px(oy + corners[2].1)));
+                        fill_b.line_to(point(px(ox + corners[3].0), px(oy + corners[3].1)));
+                        fill_b.close();
+                        if let Ok(path) = fill_b.build() {
+                            window.paint_path(path, rgba(selection_mask));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
 
         // 3) 松手且有选区时，在选区外侧（优先正上方，绝不遮挡文字）弹出极简 macOS 风格 `[复制]` 胶囊
         if !self.ocr_selecting
