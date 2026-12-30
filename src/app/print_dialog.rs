@@ -649,7 +649,7 @@ impl ViewRsApp {
                     }),
                 ));
 
-            let mut range_section = div()
+            let range_section = div()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -668,67 +668,6 @@ impl ViewRsApp {
                         }),
                 )
                 .child(range_row);
-
-            if self.print_show_picker {
-                // 不再设置内层 `max_h` 与独立滚动，避免与外层 `print-left-panel` 发生双重滚动打架。
-                let mut picker = div()
-                    .id("print-file-picker")
-                    .p_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .rounded_lg()
-                    .bg(rgb(palette.canvas_bg))
-                    .border_1()
-                    .border_color(rgb(palette.border_color));
-                for (idx, path) in self.files.iter().enumerate() {
-                    let checked = self.print_selected.contains(&idx);
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_else(|| locale.pick("未命名", "未命名", "Untitled", "無題"))
-                        .to_owned();
-                    picker = picker.child(
-                        div()
-                            .id(("print-pick-item", idx))
-                            .h(px(26.0))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgb(if checked {
-                                palette.active_bg
-                            } else {
-                                palette.canvas_bg
-                            }))
-                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                            .text_xs()
-                            .text_color(rgb(palette.text_primary))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.print_selected.contains(&idx) {
-                                    this.print_selected.remove(&idx);
-                                } else {
-                                    this.print_selected.insert(idx);
-                                }
-                                this.refresh_print_preview_image(cx);
-                                cx.notify();
-                            }))
-                            .child(div().truncate().child(name))
-                            .child(if checked {
-                                div()
-                                    .text_color(rgb(palette.accent))
-                                    .flex_shrink_0()
-                                    .child("✓")
-                            } else {
-                                div()
-                            }),
-                    );
-                }
-                range_section = range_section.child(picker);
-            }
 
             left_panel = left_panel.child(range_section);
         }
@@ -834,84 +773,302 @@ impl ViewRsApp {
                     ),
             );
 
-        let mut right_panel = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .rounded_xl()
-            .bg(rgb(preview_stage_bg))
-            .border_1()
-            .border_color(rgb(palette.border_color))
-            .child(sheet_preview)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(palette.text_muted))
-                    .child(preview_caption),
-            );
+        let right_panel = if self.print_show_picker && total_files >= 2 {
+            let picker_header = div()
+                .flex_shrink_0()
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .border_b_1()
+                .border_color(rgb(palette.border_color))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.text_primary))
+                                .truncate()
+                                .child(locale.pick(
+                                    "选择打印图片",
+                                    "選擇列印圖片",
+                                    "Select Images to Print",
+                                    "印刷する画像を選択",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.text_muted))
+                                .flex_shrink_0()
+                                .child(format!("{selected_count} / {total_files}")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .id("print-picker-select-all")
+                                .h(px(26.0))
+                                .px_2p5()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(palette.surface_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .text_xs()
+                                .text_color(rgb(palette.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.print_selected = (0..this.files.len()).collect();
+                                    this.refresh_print_preview_image(cx);
+                                    cx.notify();
+                                }))
+                                .child(locale.pick("全选", "全選", "All", "すべて")),
+                        )
+                        .child(
+                            div()
+                                .id("print-picker-clear")
+                                .h(px(26.0))
+                                .px_2p5()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(palette.surface_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .text_xs()
+                                .text_color(rgb(palette.text_primary))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.print_selected.clear();
+                                    this.refresh_print_preview_image(cx);
+                                    cx.notify();
+                                }))
+                                .child(locale.pick("清空", "清空", "Clear", "クリア")),
+                        )
+                        .child(
+                            div()
+                                .id("print-picker-done")
+                                .h(px(26.0))
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(palette.accent))
+                                .cursor_pointer()
+                                .hover(move |s| s.opacity(0.9))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(primary_fg))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.print_show_picker = false;
+                                    this.refresh_print_preview_image(cx);
+                                    cx.notify();
+                                }))
+                                .child(locale.pick("完成", "完成", "Done", "完了")),
+                        ),
+                );
 
-        if selected_count > 1 {
-            let page_no = self.print_preview_cursor.min(selected_count - 1) + 1;
-            right_panel = right_panel.child(
-                div()
+            let mut picker_list = div()
+                .id("print-file-picker")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_1();
+
+            for (idx, path) in self.files.iter().enumerate() {
+                let checked = self.print_selected.contains(&idx);
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_else(|| locale.pick("未命名", "未命名", "Untitled", "無題"))
+                    .to_owned();
+                let checkbox = div()
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(rgb(if checked {
+                        palette.accent
+                    } else {
+                        palette.border_color
+                    }))
+                    .bg(rgb(if checked {
+                        palette.accent
+                    } else {
+                        palette.surface_bg
+                    }))
                     .text_xs()
-                    .text_color(rgb(palette.text_primary))
-                    .child(
-                        div()
-                            .id("print-prev-page")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_print_preview(-1, cx);
-                            }))
-                            .child("‹"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(260.0))
-                            .truncate()
-                            .text_color(rgb(palette.text_muted))
-                            .child(format!(
-                                "{page_no} / {selected_count} · {preview_file_name}"
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("print-next-page")
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(palette.surface_bg))
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step_print_preview(1, cx);
-                            }))
-                            .child("›"),
-                    ),
-            );
-        }
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(primary_fg))
+                    .child(if checked { "✓" } else { "" });
+
+                picker_list = picker_list.child(
+                    div()
+                        .id(("print-pick-item", idx))
+                        .min_h(px(34.0))
+                        .px_2p5()
+                        .py_1p5()
+                        .flex()
+                        .items_center()
+                        .gap_2p5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(if checked {
+                            palette.accent
+                        } else {
+                            palette.border_color
+                        }))
+                        .cursor_pointer()
+                        .bg(rgb(if checked {
+                            palette.active_bg
+                        } else {
+                            palette.surface_bg
+                        }))
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.print_selected.contains(&idx) {
+                                this.print_selected.remove(&idx);
+                            } else {
+                                this.print_selected.insert(idx);
+                            }
+                            this.refresh_print_preview_image(cx);
+                            cx.notify();
+                        }))
+                        .child(checkbox)
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .flex_shrink_0()
+                                .text_color(rgb(palette.text_muted))
+                                .child(format!("{:02}", idx + 1)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(name)),
+                );
+            }
+
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .rounded_xl()
+                .bg(rgb(preview_stage_bg))
+                .border_1()
+                .border_color(rgb(palette.border_color))
+                .child(picker_header)
+                .child(picker_list)
+        } else {
+            let mut preview_panel = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .rounded_xl()
+                .bg(rgb(preview_stage_bg))
+                .border_1()
+                .border_color(rgb(palette.border_color))
+                .child(sheet_preview)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(preview_caption),
+                );
+
+            if selected_count > 1 {
+                let page_no = self.print_preview_cursor.min(selected_count - 1) + 1;
+                preview_panel = preview_panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgb(palette.text_primary))
+                        .child(
+                            div()
+                                .id("print-prev-page")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(palette.surface_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.step_print_preview(-1, cx);
+                                }))
+                                .child("‹"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(260.0))
+                                .truncate()
+                                .text_color(rgb(palette.text_muted))
+                                .child(format!(
+                                    "{page_no} / {selected_count} · {preview_file_name}"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("print-next-page")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .bg(rgb(palette.surface_bg))
+                                .border_1()
+                                .border_color(rgb(palette.border_color))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.step_print_preview(1, cx);
+                                }))
+                                .child("›"),
+                        ),
+                );
+            }
+            preview_panel
+        };
 
         let submit_label = if self.print_submitting {
             locale
@@ -947,6 +1104,7 @@ impl ViewRsApp {
             .text_color(rgb(palette.text_primary))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -989,54 +1147,59 @@ impl ViewRsApp {
                     .child(right_panel),
             )
             .child(
-                div().flex().items_center().justify_end().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("print-submit-btn")
-                                .h(px(34.0))
-                                .px_6()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_lg()
-                                .bg(rgb(palette.accent))
-                                .cursor_pointer()
-                                .hover(move |s| s.opacity(0.9))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(primary_fg))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.submit_print_job(w, cx);
-                                }))
-                                .child(submit_label),
-                        )
-                        .child(
-                            div()
-                                .id("print-cancel-btn")
-                                .h(px(34.0))
-                                .px_6()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_lg()
-                                .bg(rgb(palette.canvas_bg))
-                                .border_1()
-                                .border_color(rgb(palette.border_color))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(palette.text_primary))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_print_dialog(cx);
-                                }))
-                                .child(locale.pick("取消", "取消", "Cancel", "キャンセル")),
-                        ),
-                ),
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("print-submit-btn")
+                                    .h(px(34.0))
+                                    .px_6()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.accent))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.opacity(0.9))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(primary_fg))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.submit_print_job(w, cx);
+                                    }))
+                                    .child(submit_label),
+                            )
+                            .child(
+                                div()
+                                    .id("print-cancel-btn")
+                                    .h(px(34.0))
+                                    .px_6()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.canvas_bg))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_color))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_print_dialog(cx);
+                                    }))
+                                    .child(locale.pick("取消", "取消", "Cancel", "キャンセル")),
+                            ),
+                    ),
             );
 
         div()
