@@ -4,15 +4,25 @@
 //! 以及 XMP `<dc:description>` 中的常见 AI 绘图元数据。
 
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Command;
 
 use exif::{Exif, In, Reader, Tag, Value};
 use flate2::read::ZlibDecoder;
 
-/// 解压 PNG `zTXt` / 压缩 `iTXt` 的单块最大字节上限（8 MiB，防压缩炸弹）。
-const MAX_DECOMPRESSED_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+/// 解压 PNG `zTXt` / 压缩 `iTXt` 的累计字节上限（8 MiB，跨所有文本块防压缩炸弹）。
+const MAX_DECOMPRESSED_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// PNG 文本块最大解析数量，防止海量小文本块拖慢解析。
+const MAX_PNG_TEXT_CHUNKS: usize = 64;
+/// 非 PNG 文件 XMP 扫描时首部读取字节数（256 KiB）。
+const XMP_HEAD_BYTES: usize = 256 * 1024;
+/// 非 PNG 文件 XMP 扫描时尾部读取字节数（256 KiB）。
+const XMP_TAIL_BYTES: usize = 256 * 1024;
+/// PNG 元数据扫描最大读取字节数（16 MiB），避免打开超大 PNG 时整文件读入内存。
+const MAX_PNG_METADATA_BYTES: usize = 16 * 1024 * 1024;
+/// 非 PNG 文件 C2PA / AIGC 溯源扫描时首部读取字节数（4 MiB）。
+const MAX_PROVENANCE_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 
 /// EXIF GPS 地理坐标与可选海拔信息。
 #[derive(Clone, Debug, PartialEq)]
@@ -157,26 +167,45 @@ impl ImageMetadata {
             self.ai = extract_exif_ai_metadata(&exif, self.software.as_deref());
         }
 
-        // 限制只读文件前 4 MiB 扫描 PNG/XMP AI 元数据，避免对 1.9 GB 超大 TIFF 执行整文件 fs::read 吃爆内存。
-        if let Ok(bytes) = read_file_prefix(path, 4 * 1024 * 1024) {
-            let is_png = self.format_label.eq_ignore_ascii_case("PNG")
-                || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                || path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-            if self.ai.is_none() && is_png {
-                self.ai = parse_png_ai_metadata(&bytes);
+        let Some((head, tail)) = read_head_tail(path) else {
+            return;
+        };
+        let is_png = self.format_label.eq_ignore_ascii_case("PNG")
+            || head.starts_with(b"\x89PNG\r\n\x1a\n")
+            || path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        let mut provenance_prefix: Option<Vec<u8>> = None;
+        if self.ai.is_none() && is_png {
+            if tail.is_none() {
+                // 文件 ≤ 512 KiB，已完整读入 `head`。
+                self.ai = parse_png_ai_metadata(&head);
+            } else if let Ok(png_bytes) = read_file_prefix(path, MAX_PNG_METADATA_BYTES as u64) {
+                self.ai = parse_png_ai_metadata(&png_bytes);
+                provenance_prefix = Some(png_bytes);
             }
-            if self.ai.is_none() {
-                self.ai = parse_xmp_ai_metadata(&bytes);
-            }
-            if self.ai.is_none() {
-                self.ai = parse_c2pa_ai_metadata(&bytes);
-            }
-            if self.ai.is_none() {
-                self.ai = parse_aigc_bytes_metadata(&bytes);
-            }
+        }
+        if self.ai.is_none() {
+            self.ai = parse_xmp_slice(&head).or_else(|| tail.as_deref().and_then(parse_xmp_slice));
+        }
+        // 非 PNG 大文件：C2PA / AIGC 可能位于首部 256 KiB 之后，按上游 4 MiB 前缀读取，
+        // 同时保留尾部 256 KiB 扫描，避免漏掉放在文件尾部的溯源记录。
+        if self.ai.is_none()
+            && !is_png
+            && tail.is_some()
+            && let Ok(prefix) = read_file_prefix(path, MAX_PROVENANCE_PREFIX_BYTES as u64)
+        {
+            provenance_prefix = Some(prefix);
+        }
+        let provenance_head = provenance_prefix.as_deref().unwrap_or(&head);
+        if self.ai.is_none() {
+            self.ai = parse_c2pa_ai_metadata(provenance_head)
+                .or_else(|| tail.as_deref().and_then(parse_c2pa_ai_metadata));
+        }
+        if self.ai.is_none() {
+            self.ai = parse_aigc_bytes_metadata(provenance_head)
+                .or_else(|| tail.as_deref().and_then(parse_aigc_bytes_metadata));
         }
     }
 
@@ -307,8 +336,13 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     }
 
     let mut texts: Vec<(String, String)> = Vec::new();
+    let mut remaining_budget = MAX_DECOMPRESSED_TEXT_BYTES;
+    let mut seen_chunks = 0usize;
     let mut pos = 8usize;
     while pos.saturating_add(12) <= bytes.len() {
+        if seen_chunks >= MAX_PNG_TEXT_CHUNKS || remaining_budget == 0 {
+            break;
+        }
         let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
             as usize;
         let chunk_type = &bytes[pos + 4..pos + 8];
@@ -323,20 +357,32 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
             break;
         }
         let data = &bytes[data_start..data_end];
-        if chunk_type == b"tEXt" {
-            if let Some(pair) = decode_png_text(data) {
-                texts.push(pair);
+        let pair = if chunk_type == b"tEXt" {
+            seen_chunks += 1;
+            if data.len() > remaining_budget {
+                remaining_budget = 0;
+                None
+            } else {
+                remaining_budget -= data.len();
+                decode_png_text(data)
             }
         } else if chunk_type == b"zTXt" {
-            if let Some(pair) = decode_png_ztxt(data) {
-                texts.push(pair);
-            }
+            seen_chunks += 1;
+            let (pair, consumed) = decode_png_ztxt(data, remaining_budget);
+            remaining_budget = remaining_budget.saturating_sub(consumed);
+            pair
         } else if chunk_type == b"iTXt" {
-            if let Some(pair) = decode_png_itxt(data) {
-                texts.push(pair);
-            }
+            seen_chunks += 1;
+            let (pair, consumed) = decode_png_itxt(data, remaining_budget);
+            remaining_budget = remaining_budget.saturating_sub(consumed);
+            pair
         } else if chunk_type == b"IEND" {
             break;
+        } else {
+            None
+        };
+        if let Some((keyword, text)) = pair {
+            texts.push((keyword, text));
         }
         pos = next_pos;
     }
@@ -344,14 +390,17 @@ pub fn parse_png_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
     interpret_ai_texts(&texts)
 }
 
-fn inflate_zlib(compressed: &[u8]) -> Option<Vec<u8>> {
+fn inflate_zlib(compressed: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
+    if max_bytes == 0 {
+        return (Vec::new(), false);
+    }
     let decoder = ZlibDecoder::new(compressed);
     let mut out = Vec::new();
-    decoder
-        .take(MAX_DECOMPRESSED_TEXT_BYTES)
-        .read_to_end(&mut out)
-        .ok()?;
-    Some(out)
+    // 多读 1 字节用于判断解压结果是否超出剩余预算，避免把截断的文本交给解析器。
+    let mut limited = decoder.take(max_bytes.saturating_add(1) as u64);
+    let read_ok = limited.read_to_end(&mut out).is_ok();
+    let within_limit = read_ok && out.len() <= max_bytes;
+    (out, within_limit)
 }
 
 fn decode_png_text(data: &[u8]) -> Option<(String, String)> {
@@ -361,47 +410,84 @@ fn decode_png_text(data: &[u8]) -> Option<(String, String)> {
     (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
 }
 
-fn decode_png_ztxt(data: &[u8]) -> Option<(String, String)> {
-    let nul = data.iter().position(|&b| b == 0)?;
+fn decode_png_ztxt(data: &[u8], max_bytes: usize) -> (Option<(String, String)>, usize) {
+    let Some(nul) = data.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
     let keyword = String::from_utf8_lossy(&data[..nul]).into_owned();
     // compression_method (1B) + zlib stream
-    let rest = data.get(nul + 1..)?;
-    let compression_method = *rest.first()?;
+    let Some(rest) = data.get(nul + 1..) else {
+        return (None, 0);
+    };
+    let Some(&compression_method) = rest.first() else {
+        return (None, 0);
+    };
     if compression_method != 0 {
-        return None;
+        return (None, 0);
     }
-    let inflated = inflate_zlib(rest.get(1..)?)?;
+    let Some(compressed) = rest.get(1..) else {
+        return (None, 0);
+    };
+    let (inflated, ok) = inflate_zlib(compressed, max_bytes);
+    let consumed = inflated.len();
+    if !ok {
+        return (None, consumed);
+    }
     let text = String::from_utf8_lossy(&inflated).trim().to_owned();
-    (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+    let pair = (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text));
+    (pair, consumed)
 }
 
-fn decode_png_itxt(data: &[u8]) -> Option<(String, String)> {
-    let kw_end = data.iter().position(|&b| b == 0)?;
+fn decode_png_itxt(data: &[u8], max_bytes: usize) -> (Option<(String, String)>, usize) {
+    let Some(kw_end) = data.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
     let keyword = String::from_utf8_lossy(&data[..kw_end]).into_owned();
     // compression_flag (1B) + compression_method (1B)
-    let rest = data.get(kw_end + 1..)?;
+    let Some(rest) = data.get(kw_end + 1..) else {
+        return (None, 0);
+    };
     if rest.len() < 2 {
-        return None;
+        return (None, 0);
     }
     let compression_flag = rest[0];
     let compression_method = rest[1];
-    let after_flags = rest.get(2..)?;
+    let Some(after_flags) = rest.get(2..) else {
+        return (None, 0);
+    };
     // language_tag\0translated_keyword\0text
-    let lang_end = after_flags.iter().position(|&b| b == 0)?;
-    let after_lang = after_flags.get(lang_end + 1..)?;
-    let trans_end = after_lang.iter().position(|&b| b == 0)?;
-    let text_bytes = after_lang.get(trans_end + 1..)?;
+    let Some(lang_end) = after_flags.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
+    let Some(after_lang) = after_flags.get(lang_end + 1..) else {
+        return (None, 0);
+    };
+    let Some(trans_end) = after_lang.iter().position(|&b| b == 0) else {
+        return (None, 0);
+    };
+    let Some(text_bytes) = after_lang.get(trans_end + 1..) else {
+        return (None, 0);
+    };
     let owned;
-    let decoded_slice = if compression_flag == 1 && compression_method == 0 {
-        owned = inflate_zlib(text_bytes)?;
-        owned.as_slice()
+    let (decoded_slice, consumed) = if compression_flag == 1 && compression_method == 0 {
+        let (inflated, ok) = inflate_zlib(text_bytes, max_bytes);
+        let len = inflated.len();
+        if !ok {
+            return (None, len);
+        }
+        owned = inflated;
+        (owned.as_slice(), len)
     } else if compression_flag == 0 {
-        text_bytes
+        if text_bytes.len() > max_bytes {
+            return (None, text_bytes.len());
+        }
+        (text_bytes, text_bytes.len())
     } else {
-        return None;
+        return (None, 0);
     };
     let text = String::from_utf8_lossy(decoded_slice).trim().to_owned();
-    (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text))
+    let pair = (!keyword.is_empty() && !text.is_empty()).then_some((keyword, text));
+    (pair, consumed)
 }
 
 /// 从 EXIF `UserComment` / `ImageDescription` 提取 AI 绘图元数据（覆盖 JPEG / WebP / PNG `eXIf` / TIFF）。
@@ -480,18 +566,23 @@ fn decode_utf16_auto(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// 从原始字节流中的 XMP `<dc:description>` 提取潜在 AI 提示词（覆盖 WebP / JPEG / PNG）。
-fn parse_xmp_ai_metadata(bytes: &[u8]) -> Option<AiMetadata> {
-    const MAX_SCAN: usize = 512 * 1024;
-    let slice = if bytes.len() > MAX_SCAN {
-        // XMP 通常位于文件头部或尾部，首尾各检查 256 KiB
-        let head = &bytes[..MAX_SCAN / 2];
-        let tail = &bytes[bytes.len() - MAX_SCAN / 2..];
-        return parse_xmp_slice(head).or_else(|| parse_xmp_slice(tail));
-    } else {
-        bytes
-    };
-    parse_xmp_slice(slice)
+/// 读取文件首部与尾部各至多 256 KiB（文件 ≤ 512 KiB 时完整读入首部，尾部为 `None`）。
+/// 这样扫描 XMP 时无需将数 GB 的非 PNG 文件整体读入内存。
+fn read_head_tail(path: &Path) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let max_whole = (XMP_HEAD_BYTES + XMP_TAIL_BYTES) as u64;
+    if len <= max_whole {
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut bytes).ok()?;
+        return Some((bytes, None));
+    }
+    let mut head = vec![0u8; XMP_HEAD_BYTES];
+    file.read_exact(&mut head).ok()?;
+    file.seek(SeekFrom::End(-(XMP_TAIL_BYTES as i64))).ok()?;
+    let mut tail = vec![0u8; XMP_TAIL_BYTES];
+    file.read_exact(&mut tail).ok()?;
+    Some((head, Some(tail)))
 }
 
 fn parse_xmp_slice(bytes: &[u8]) -> Option<AiMetadata> {
@@ -1114,7 +1205,6 @@ fn extract_json_scalar(json: &str, key: &str) -> Option<String> {
 }
 
 fn read_file_prefix(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
     let file = File::open(path)?;
     let cap = file
         .metadata()
@@ -1273,6 +1363,189 @@ mod tests {
         let itxt_png = make_png_with_text(b"iTXt", &itxt_payload);
         let ai2 = parse_png_ai_metadata(&itxt_png).expect("parse compressed iTXt");
         assert_eq!(ai2.prompt.as_deref(), Some("cyberpunk street"));
+    }
+
+    #[test]
+    fn png_text_chunk_cap_stops_parsing_cleanly() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+        use std::io::Write;
+
+        let text = b"alpine lake\nNegative prompt: blur\nSteps: 20, Sampler: Euler, Seed: 7";
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(text).expect("zlib write");
+        let compressed = enc.finish().expect("zlib finish");
+        let mut ztxt_payload = b"parameters\0\0".to_vec();
+        ztxt_payload.extend_from_slice(&compressed);
+
+        let build = |filler_count: usize, final_type: &[u8; 4], final_data: &[u8]| {
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            for _ in 0..filler_count {
+                let filler = b"Note\0filler";
+                out.extend_from_slice(&(filler.len() as u32).to_be_bytes());
+                out.extend_from_slice(b"tEXt");
+                out.extend_from_slice(filler);
+                out.extend_from_slice(&0u32.to_be_bytes());
+            }
+            out.extend_from_slice(&(final_data.len() as u32).to_be_bytes());
+            out.extend_from_slice(final_type);
+            out.extend_from_slice(final_data);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(b"IEND");
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out
+        };
+
+        // 第 64 个文本块（索引 63）仍在上限内，应被解析。
+        let within_cap = build(MAX_PNG_TEXT_CHUNKS - 1, b"zTXt", &ztxt_payload);
+        let ai = parse_png_ai_metadata(&within_cap).expect("parse metadata at chunk cap");
+        assert_eq!(ai.prompt.as_deref(), Some("alpine lake"));
+
+        // 超过 64 个文本块后停止解析：第 65 个块即使含有效元数据也被忽略。
+        let over_cap = build(MAX_PNG_TEXT_CHUNKS, b"zTXt", &ztxt_payload);
+        assert!(parse_png_ai_metadata(&over_cap).is_none());
+    }
+
+    #[test]
+    fn head_and_tail_xmp_extraction_skips_large_middle() {
+        let dir = std::env::temp_dir().join(format!("viewrs-meta-large-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        let xmp = |prompt: &str| {
+            format!(
+                r#"<x:xmpmeta><rdf:Description><dc:description><rdf:Alt><rdf:li xml:lang="x-default">{prompt} --ar 16:9 --v 6.1</rdf:li></rdf:Alt></dc:description></rdf:Description></x:xmpmeta>"#
+            )
+        };
+        let middle = vec![0u8; 4 * 1024 * 1024];
+
+        // 头部含 XMP，中部 4 MiB 无关数据。
+        let head_path = dir.join("head.tiff");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&head_path).expect("create head file");
+            file.write_all(xmp("head prompt").as_bytes())
+                .expect("write head");
+            file.write_all(&middle).expect("write middle");
+            file.flush().expect("flush head file");
+        }
+        let (head, tail) = read_head_tail(&head_path).expect("read head/tail");
+        assert_eq!(head.len(), XMP_HEAD_BYTES);
+        assert_eq!(tail.expect("large file has tail").len(), XMP_TAIL_BYTES);
+
+        let mut head_meta = ImageMetadata {
+            format_label: "TIFF".to_owned(),
+            ..ImageMetadata::default()
+        };
+        head_meta.load_details(&head_path);
+        let head_ai = head_meta.ai.expect("XMP in file head");
+        assert_eq!(head_ai.source, "Midjourney");
+        assert!(
+            head_ai
+                .prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("head prompt"))
+        );
+
+        // 尾部含 XMP，中部同样为 4 MiB 无关数据。
+        let tail_path = dir.join("tail.tiff");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&tail_path).expect("create tail file");
+            file.write_all(&middle).expect("write middle");
+            file.write_all(xmp("tail prompt").as_bytes())
+                .expect("write tail");
+            file.flush().expect("flush tail file");
+        }
+        let mut tail_meta = ImageMetadata {
+            format_label: "TIFF".to_owned(),
+            ..ImageMetadata::default()
+        };
+        tail_meta.load_details(&tail_path);
+        let tail_ai = tail_meta.ai.expect("XMP in file tail");
+        assert_eq!(tail_ai.source, "Midjourney");
+        assert!(
+            tail_ai
+                .prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("tail prompt"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn provenance_beyond_head_window_is_detected_for_non_png_files() {
+        let dir =
+            std::env::temp_dir().join(format!("viewrs-meta-provenance-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        // 溯源记录放在 600 KiB 偏移处，且文件尾部 2 MiB 为无关数据，
+        // 确保仅靠 256 KiB 首尾窗口无法命中，必须依赖 4 MiB 前缀扫描。
+        let prefix_padding = vec![0u8; 600 * 1024];
+        let suffix_padding = vec![0u8; 2 * 1024 * 1024];
+
+        let c2pa_path = dir.join("provenance-c2pa.jpg");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&c2pa_path).expect("create c2pa file");
+            file.write_all(&prefix_padding).expect("write padding");
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"jumdc2pa\0");
+            payload.extend_from_slice(b"c2pa.actions.v2");
+            payload.extend_from_slice(b"factionlc2pa.createddwhen\xc0t2026-05-07T00:00:00Z");
+            payload.extend_from_slice(b"msoftwareAgent\xa2dnameigpt-imagegversiongpre-2.0");
+            payload.extend_from_slice(
+                b"qdigitalSourceTypexFhttp://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia",
+            );
+            file.write_all(&payload).expect("write c2pa");
+            file.write_all(&suffix_padding).expect("write suffix");
+            file.flush().expect("flush c2pa file");
+        }
+        let mut c2pa_meta = ImageMetadata {
+            format_label: "JPEG".to_owned(),
+            ..ImageMetadata::default()
+        };
+        c2pa_meta.load_details(&c2pa_path);
+        let c2pa_ai = c2pa_meta.ai.expect("C2PA beyond 256 KiB head");
+        assert_eq!(c2pa_ai.source, "C2PA");
+        assert_eq!(
+            c2pa_ai.details,
+            vec![
+                (AiFieldKind::Model, "gpt-image pre-2.0".to_owned()),
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Time, "2026-05-07".to_owned()),
+            ]
+        );
+
+        let aigc_path = dir.join("provenance-aigc.jpg");
+        let raw = r#"{"Label":"1","ContentProducer":"ByteDance Doubao"}"#;
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&aigc_path).expect("create aigc file");
+            file.write_all(&prefix_padding).expect("write padding");
+            file.write_all(raw.as_bytes()).expect("write aigc");
+            file.write_all(&suffix_padding).expect("write suffix");
+            file.flush().expect("flush aigc file");
+        }
+        let mut aigc_meta = ImageMetadata {
+            format_label: "JPEG".to_owned(),
+            ..ImageMetadata::default()
+        };
+        aigc_meta.load_details(&aigc_path);
+        let aigc_ai = aigc_meta.ai.expect("AIGC beyond 256 KiB head");
+        assert_eq!(aigc_ai.source, "AIGC");
+        assert_eq!(
+            aigc_ai.details,
+            vec![
+                (AiFieldKind::Type, "AI 生成媒体".to_owned()),
+                (AiFieldKind::Service, "ByteDance Doubao".to_owned()),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
