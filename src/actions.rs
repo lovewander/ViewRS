@@ -35,6 +35,10 @@ actions!(
         RotateCw,
         /// 逆时针旋转 90°。
         RotateCcw,
+        /// 水平镜像翻转当前图片。
+        FlipHorizontal,
+        /// 垂直镜像翻转当前图片。
+        FlipVertical,
         /// 切换全屏模式。
         ToggleFullscreen,
         /// 刷新当前图片并重扫目录（F5 / Ctrl/Cmd+R）。
@@ -148,6 +152,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("r", RotateCw, context),
         KeyBinding::new("shift-r", RotateCcw, context),
         KeyBinding::new(sec!("shift-r"), RotateCcw, context),
+        KeyBinding::new("shift-h", FlipHorizontal, context),
+        KeyBinding::new("shift-v", FlipVertical, context),
         // 查看、刷新、全屏、幻灯片与退出
         KeyBinding::new("f", ToggleFullscreen, context),
         KeyBinding::new("f11", ToggleFullscreen, context),

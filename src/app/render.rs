@@ -15,11 +15,11 @@ use super::theme::{TOP_BAR_HEIGHT, ThemeMode, ThemePalette, transition_duration_
 use super::widgets::build_tooltip;
 use crate::actions::{
     ActualSize, CloseWindow, ConfirmDialog, CopyFilePath, CopyImage, Escape, FirstImage, FitWindow,
-    LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport, OpenExternalEditor, OpenFile,
-    OpenFolder, PrevImage, PrintImage, QuitApp, ReloadImage, RenameFile, RotateCcw, RotateCw,
-    RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation, ToggleCheckerboard, ToggleFilmstrip,
-    ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen, ToggleInfo, ToggleSlideshow,
-    ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
+    FlipHorizontal, FlipVertical, LastImage, NextImage, OpenAssociations, OpenEditor, OpenExport,
+    OpenExternalEditor, OpenFile, OpenFolder, PrevImage, PrintImage, QuitApp, ReloadImage,
+    RenameFile, RotateCcw, RotateCw, RunOcr, SelectAllText, ToggleAlwaysOnTop, ToggleAnimation,
+    ToggleCheckerboard, ToggleFilmstrip, ToggleFitOrActual, ToggleFramelessFit, ToggleFullscreen,
+    ToggleInfo, ToggleSlideshow, ToggleTheme, ToggleToolbar, TrashImage, ZoomIn, ZoomOut,
 };
 use crate::cache::THUMBNAIL_MAX_EDGE;
 use crate::decoder::Rotation;
@@ -394,6 +394,16 @@ impl Render for ViewRsApp {
             .on_action(cx.listener(|this, _: &RotateCcw, w, cx| {
                 if !this.has_modal_dialog() {
                     this.rotate_current(Rotation::Ccw90, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FlipHorizontal, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.flip_current(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FlipVertical, _, cx| {
+                if !this.has_modal_dialog() {
+                    this.flip_current(false, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleFullscreen, w, cx| {

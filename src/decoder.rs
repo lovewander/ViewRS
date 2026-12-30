@@ -132,6 +132,27 @@ impl AnimationData {
             .collect();
         Self { frames }
     }
+
+    /// 将全部动画帧沿水平或垂直方向镜像翻转。
+    #[must_use]
+    pub fn flipped(&self, horizontal: bool) -> Self {
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| AnimationFrame {
+                render_image: flip_render_image(
+                    &frame.render_image,
+                    frame.width,
+                    frame.height,
+                    horizontal,
+                ),
+                width: frame.width,
+                height: frame.height,
+                delay: frame.delay,
+            })
+            .collect();
+        Self { frames }
+    }
 }
 
 /// 默认显示代理最长边（像素）：适应窗口浏览时大幅降低 4K/8K 原图与 GPU 纹理内存，
@@ -278,6 +299,57 @@ impl ImageStrips {
             tiles,
         }
     }
+
+    /// 将全部超长条切片沿水平或垂直方向镜像翻转。
+    #[must_use]
+    pub fn flipped(&self, horizontal: bool) -> Self {
+        let reverse = match self.orientation {
+            StripOrientation::Vertical => !horizontal,
+            StripOrientation::Horizontal => horizontal,
+        };
+        let ordered: Vec<&ImageStrip> = if reverse {
+            self.tiles.iter().rev().collect()
+        } else {
+            self.tiles.iter().collect()
+        };
+        let mut flipped_raw = Vec::with_capacity(ordered.len());
+        let mut total_axis: u64 = 0;
+        for tile in ordered {
+            let live = tile.materialize();
+            let flipped_img = flip_render_image(&live, tile.width, tile.height, horizontal);
+            let compressed_bgra = flipped_img
+                .as_bytes(0)
+                .map(ImageStrip::compress_bgra)
+                .unwrap_or_else(|| Arc::from(Vec::new().into_boxed_slice()));
+            let axis = match self.orientation {
+                StripOrientation::Vertical => u64::from(tile.height),
+                StripOrientation::Horizontal => u64::from(tile.width),
+            };
+            total_axis = total_axis.saturating_add(axis);
+            flipped_raw.push((compressed_bgra, tile.width, tile.height, axis));
+        }
+        let inv_total = 1.0_f32 / (total_axis.max(1) as f32);
+        let mut cursor: u64 = 0;
+        let tiles = flipped_raw
+            .into_iter()
+            .map(|(compressed_bgra, width, height, axis)| {
+                let offset_ratio = cursor as f32 * inv_total;
+                let span_ratio = axis as f32 * inv_total;
+                cursor = cursor.saturating_add(axis);
+                ImageStrip {
+                    compressed_bgra,
+                    width,
+                    height,
+                    offset_ratio,
+                    span_ratio,
+                }
+            })
+            .collect();
+        Self {
+            orientation: self.orientation,
+            tiles,
+        }
+    }
 }
 
 /// 解码完成且可直接交给 GPUI 使用的单缓冲图片对象（仅常驻单份预乘 BGRA8）。
@@ -417,6 +489,44 @@ impl DecodedImage {
             height,
             orig_width: self.orig_height,
             orig_height: self.orig_width,
+            is_proxy: self.is_proxy,
+            format_label: self.format_label.clone(),
+            animation: None,
+            strips,
+        }
+    }
+
+    /// 返回按水平或垂直方向镜像翻转后的新 `DecodedImage`（非破坏性视图翻转，支持单图、动图与超长条图）。
+    #[must_use]
+    pub fn flipped(&self, horizontal: bool) -> Self {
+        if let Some(ref anim) = self.animation {
+            let flipped_anim = anim.flipped(horizontal);
+            if let Some(first) = flipped_anim.frames.first() {
+                return Self {
+                    render_image: Arc::clone(&first.render_image),
+                    width: first.width,
+                    height: first.height,
+                    orig_width: first.width,
+                    orig_height: first.height,
+                    is_proxy: false,
+                    format_label: self.format_label.clone(),
+                    animation: Some(Arc::new(flipped_anim)),
+                    strips: None,
+                };
+            }
+        }
+        let render_image =
+            flip_render_image(&self.render_image, self.width, self.height, horizontal);
+        let strips = self
+            .strips
+            .as_ref()
+            .map(|s| Arc::new(s.flipped(horizontal)));
+        Self {
+            render_image,
+            width: self.width,
+            height: self.height,
+            orig_width: self.orig_width,
+            orig_height: self.orig_height,
             is_proxy: self.is_proxy,
             format_label: self.format_label.clone(),
             animation: None,
@@ -2521,6 +2631,26 @@ fn build_render_image_owned(mut rgba: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec![frame]))
 }
 
+fn flip_render_image(
+    src: &RenderImage,
+    width: u32,
+    height: u32,
+    horizontal: bool,
+) -> Arc<RenderImage> {
+    let Some(bytes) = src.as_bytes(0) else {
+        return build_render_image_owned(RgbaImage::new(1, 1));
+    };
+    let Some(bgra) = RgbaImage::from_raw(width, height, bytes.to_vec()) else {
+        return build_render_image_owned(RgbaImage::new(1, 1));
+    };
+    let flipped = if horizontal {
+        image::imageops::flip_horizontal(&bgra)
+    } else {
+        image::imageops::flip_vertical(&bgra)
+    };
+    Arc::new(RenderImage::new(smallvec![Frame::new(flipped)]))
+}
+
 fn rotate_render_image(
     src: &RenderImage,
     width: u32,
@@ -2618,6 +2748,23 @@ mod tests {
         assert_eq!((cw.width, cw.height), (2, 4));
         let ccw = img.rotated(Rotation::Ccw90);
         assert_eq!((ccw.width, ccw.height), (2, 4));
+    }
+
+    #[test]
+    fn flip_horizontal_and_vertical_move_corner_pixels() {
+        let mut rgba = RgbaImage::from_pixel(4, 2, image::Rgba([0, 0, 0, 255]));
+        rgba.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        let img = DecodedImage::from_rgba(rgba, "PNG".to_owned());
+
+        let fh = img.flipped(true);
+        assert_eq!((fh.width, fh.height), (4, 2));
+        let fh_rgba = fh.to_rgba_image();
+        assert_eq!(*fh_rgba.get_pixel(3, 0), image::Rgba([255, 0, 0, 255]));
+
+        let fv = img.flipped(false);
+        assert_eq!((fv.width, fv.height), (4, 2));
+        let fv_rgba = fv.to_rgba_image();
+        assert_eq!(*fv_rgba.get_pixel(0, 1), image::Rgba([255, 0, 0, 255]));
     }
 
     #[test]

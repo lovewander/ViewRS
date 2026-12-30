@@ -524,6 +524,29 @@ impl ViewRsApp {
                 .child(quick_bar)
                 .child(divider())
                 .child(menu_item(
+                    "ctx-flip-h",
+                    "icons/convert.svg",
+                    locale.pick("水平翻转", "水平翻轉", "Flip Horizontal", "左右反転"),
+                    "Shift+H",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.flip_current(true, cx);
+                    })),
+                ))
+                .child(menu_item(
+                    "ctx-flip-v",
+                    "icons/convert.svg",
+                    locale.pick("垂直翻转", "垂直翻轉", "Flip Vertical", "上下反転"),
+                    "Shift+V",
+                    false,
+                    Box::new(cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        this.flip_current(false, cx);
+                    })),
+                ))
+                .child(divider())
+                .child(menu_item(
                     "ctx-reload",
                     "icons/refresh-cw.svg",
                     locale.pick("刷新", "重新整理", "Refresh", "再読み込み"),

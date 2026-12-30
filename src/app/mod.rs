@@ -1597,6 +1597,46 @@ impl ViewRsApp {
         }
     }
 
+    /// 非破坏性水平或垂直镜像翻转当前查看画面（右键菜单与 `Shift+H` / `Shift+V`）。
+    pub(super) fn flip_current(&mut self, horizontal: bool, cx: &mut Context<Self>) {
+        self.mark_active();
+        let Some(image) = self.current_image.as_ref().cloned() else {
+            return;
+        };
+        let flipped = Arc::new(image.flipped(horizontal));
+        self.upgraded_from_proxy = None;
+        self.full_res_loading_gen = None;
+        let restart_anim = flipped.is_animated() && self.anim_playing;
+        let old = self.current_image.replace(flipped);
+        self.drop_current_texture_if_replaced(old, self.current_image.as_ref(), cx);
+        self.flush_evicted_textures(cx);
+        self.on_image_changed_for_ocr(cx);
+        if restart_anim {
+            self.start_animation_loop(cx);
+        }
+        let locale = self.locale();
+        self.show_toast(
+            if horizontal {
+                locale.pick(
+                    "已水平翻转",
+                    "已水平翻轉",
+                    "Flipped Horizontal",
+                    "左右反転しました",
+                )
+            } else {
+                locale.pick(
+                    "已垂直翻转",
+                    "已垂直翻轉",
+                    "Flipped Vertical",
+                    "上下反転しました",
+                )
+            },
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
     fn rotate_current(&mut self, direction: Rotation, window: &mut Window, cx: &mut Context<Self>) {
         self.mark_active();
         let Some(image) = self.current_image.as_ref().cloned() else {

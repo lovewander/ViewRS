@@ -198,6 +198,13 @@ pub(super) const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 tokens: &[Literal("R"), Slash, Combo("{SHIFT}+R")],
             },
             ShortcutEntry {
+                label_cn: "水平 / 垂直翻转",
+                label_tw: "水平 / 垂直翻轉",
+                label_en: "Flip Horizontal / Vertical",
+                label_ja: "左右 / 上下反転",
+                tokens: &[Combo("{SHIFT}+H"), Slash, Combo("{SHIFT}+V")],
+            },
+            ShortcutEntry {
                 label_cn: "全屏",
                 label_tw: "全螢幕",
                 label_en: "Fullscreen",
