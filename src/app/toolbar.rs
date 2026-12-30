@@ -765,7 +765,6 @@ impl ViewRsApp {
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut top_bar = div()
             .id("top-bar")
-            .window_control_area(WindowControlArea::Drag)
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 this.set_chrome_hovered(*hovered, cx);
             }))
