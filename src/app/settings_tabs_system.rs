@@ -613,7 +613,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/play.svg")
+                                                    .path("icons/refresh-cw.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )
@@ -656,7 +656,7 @@ impl ViewRsApp {
                                             .gap_2p5()
                                             .child(
                                                 svg()
-                                                    .path("icons/settings.svg")
+                                                    .path("icons/download.svg")
                                                     .size(px(15.0))
                                                     .text_color(rgb(palette.text_muted)),
                                             )

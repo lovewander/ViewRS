@@ -12,6 +12,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/actual-size.svg"),
     ),
     (
+        "icons/check-square.svg",
+        include_bytes!("../assets/icons/check-square.svg"),
+    ),
+    (
         "icons/chevron-left.svg",
         include_bytes!("../assets/icons/chevron-left.svg"),
     ),
@@ -25,6 +29,14 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     ),
     ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
     ("icons/crop.svg", include_bytes!("../assets/icons/crop.svg")),
+    (
+        "icons/download.svg",
+        include_bytes!("../assets/icons/download.svg"),
+    ),
+    (
+        "icons/external-link.svg",
+        include_bytes!("../assets/icons/external-link.svg"),
+    ),
     (
         "icons/file-image.svg",
         include_bytes!("../assets/icons/file-image.svg"),
@@ -60,8 +72,16 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     ),
     ("icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
     (
+        "icons/panel-top.svg",
+        include_bytes!("../assets/icons/panel-top.svg"),
+    ),
+    (
         "icons/pause.svg",
         include_bytes!("../assets/icons/pause.svg"),
+    ),
+    (
+        "icons/pencil.svg",
+        include_bytes!("../assets/icons/pencil.svg"),
     ),
     ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
     ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
@@ -69,6 +89,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/printer.svg",
         include_bytes!("../assets/icons/printer.svg"),
+    ),
+    (
+        "icons/refresh-cw.svg",
+        include_bytes!("../assets/icons/refresh-cw.svg"),
     ),
     (
         "icons/rotate-ccw.svg",

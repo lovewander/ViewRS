@@ -322,7 +322,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-ocr-select-all",
-                    "icons/square.svg",
+                    "icons/check-square.svg",
                     locale.pick(
                         "全选文字",
                         "全選文字",
@@ -523,7 +523,7 @@ impl ViewRsApp {
                 .child(divider())
                 .child(menu_item(
                     "ctx-reload",
-                    "icons/rotate-cw.svg",
+                    "icons/refresh-cw.svg",
                     locale.pick("刷新", "重新整理", "Refresh", "再読み込み"),
                     "F5",
                     false,
@@ -545,7 +545,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-toolbar",
-                    "icons/square.svg",
+                    "icons/panel-top.svg",
                     if self.settings.toolbar_disabled() {
                         locale.pick(
                             "显示工具栏",
@@ -634,7 +634,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-external-open",
-                    "icons/play.svg",
+                    "icons/external-link.svg",
                     locale.pick("打开方式…", "開啟方式…", "Open With…", "別のアプリで開く…"),
                     k_ext,
                     false,
@@ -679,7 +679,7 @@ impl ViewRsApp {
                 ))
                 .child(menu_item(
                     "ctx-rename",
-                    "icons/file-image.svg",
+                    "icons/pencil.svg",
                     locale.pick("重命名…", "重新命名…", "Rename…", "名前を変更…"),
                     "F2",
                     false,
