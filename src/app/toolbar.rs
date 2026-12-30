@@ -25,7 +25,9 @@ use crate::viewer::{FitMode, ZOOM_STEP};
 
 impl ViewRsApp {
     pub(super) fn is_compact_window(&self) -> bool {
-        let (w, h) = self.viewport_size;
+        // 必须基于真实窗口尺寸而非扣除顶/底栏后的 `viewport_size` 判定，
+        // 否则在窗口高度 340–496px 区间内会与 `stage_size` 形成每帧来回切换的布局震荡。
+        let (w, h) = self.window_size;
         (w > 0.0 && w < 500.0) || (h > 0.0 && h < 340.0)
     }
 
@@ -1682,11 +1684,23 @@ impl ViewRsApp {
             if slot.focus_t > 0.5 {
                 item = item.shadow_md();
             } else {
-                item = item.shadow_sm().hover(|s| s.opacity(0.95));
+                let hover_border = palette.text_primary;
+                item = item.shadow_sm().hover(move |s| {
+                    s.opacity(1.0)
+                        .border_color(gpui::rgba((hover_border << 8) | 0xcc))
+                });
             }
 
             if let Some(render_image) = thumb {
                 item = item.child(img(render_image).size_full().object_fit(ObjectFit::Cover));
+            } else {
+                // 未加载或因超大图保护（>48 MP / >64 MiB）跳过的占位格，居中显示极淡线框图标避免误以为卡死。
+                item = item.flex().items_center().justify_center().child(
+                    svg()
+                        .path("icons/file-image.svg")
+                        .size(px(14.0))
+                        .text_color(gpui::rgba((palette.text_muted << 8) | 0x58)),
+                );
             }
 
             track = track.child(item);

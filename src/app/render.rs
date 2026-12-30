@@ -139,6 +139,11 @@ impl ViewRsApp {
 
 impl Render for ViewRsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let win_vp = window.viewport_size();
+        self.window_size = (
+            f32::from(win_vp.width).max(1.0),
+            f32::from(win_vp.height).max(1.0),
+        );
         let locale = self.locale();
         let palette = self.theme.palette();
         let is_fullscreen = window.is_fullscreen();
