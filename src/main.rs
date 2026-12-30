@@ -351,6 +351,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(window_bounds),
             display_id,
+            app_id: Some("viewrs".to_owned()),
             window_min_size: Some(size(px(320.0), px(240.0))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ViewRS".into()),

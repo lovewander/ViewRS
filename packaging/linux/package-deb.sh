@@ -35,6 +35,7 @@ Name=ViewRS
 Comment=Minimalist GPU-accelerated image viewer
 Exec=/usr/bin/viewrs %f
 Icon=viewrs
+StartupWMClass=viewrs
 Terminal=false
 Type=Application
 Categories=Graphics;Viewer;Photography;
