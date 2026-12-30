@@ -64,6 +64,26 @@ impl PaperSize {
     pub const fn cups_media(self) -> &'static str {
         self.label()
     }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::A4 => "a4",
+            Self::A3 => "a3",
+            Self::Letter => "letter",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析纸张规格（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "a3" => Self::A3,
+            "letter" => Self::Letter,
+            _ => Self::A4,
+        }
+    }
 }
 
 /// 打印纸张方向。
@@ -109,6 +129,26 @@ impl PrintOrientation {
             Self::Landscape => locale.pick("横向", "橫向", "Landscape", "横"),
         }
     }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析方向（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "portrait" => Self::Portrait,
+            "landscape" => Self::Landscape,
+            _ => Self::Auto,
+        }
+    }
 }
 
 /// 图片在纸张内容区内的适配模式。
@@ -128,6 +168,24 @@ impl PrintFit {
         match self {
             Self::Contain => locale.pick("完整适应", "完整適應", "Fit Page", "全体収める"),
             Self::Cover => locale.pick("铺满页面", "填滿頁面", "Fill Page", "ページに満たす"),
+        }
+    }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Contain => "contain",
+            Self::Cover => "cover",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析适配模式（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cover" => Self::Cover,
+            _ => Self::Contain,
         }
     }
 }
@@ -167,6 +225,130 @@ impl PrintMargin {
             Self::None => 0.0,
         }
     }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Narrow => "narrow",
+            Self::None => "none",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析页边距（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "narrow" => Self::Narrow,
+            "none" => Self::None,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// 打印色彩模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintColorMode {
+    /// 自动（保留原色，由打印机驱动决定）。
+    #[default]
+    Auto,
+    /// 彩色打印。
+    Color,
+    /// 黑白灰度打印（排版阶段转为灰度，节省彩墨且所见即所得）。
+    Grayscale,
+}
+
+impl PrintColorMode {
+    /// 返回全部可选色彩模式。
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Color, Self::Grayscale];
+
+    /// 按当前语言返回简洁标签。
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Auto => locale.pick("自动", "自動", "Auto", "自動"),
+            Self::Color => locale.pick("彩色", "彩色", "Color", "カラー"),
+            Self::Grayscale => locale.pick("黑白", "黑白", "B&W", "白黒"),
+        }
+    }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Color => "color",
+            Self::Grayscale => "gray",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析色彩模式（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "color" => Self::Color,
+            "gray" | "grayscale" | "bw" => Self::Grayscale,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// 双面打印模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintDuplex {
+    /// 单面打印（默认）。
+    #[default]
+    Simplex,
+    /// 双面长边翻转（适合纵向书籍/文档）。
+    LongEdge,
+    /// 双面短边翻转（适合横向翻页）。
+    ShortEdge,
+}
+
+impl PrintDuplex {
+    /// 返回全部可选双面模式。
+    pub const ALL: [Self; 3] = [Self::Simplex, Self::LongEdge, Self::ShortEdge];
+
+    /// 按当前语言返回简洁标签。
+    #[must_use]
+    pub const fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Simplex => locale.pick("单面", "單面", "1-sided", "片面"),
+            Self::LongEdge => locale.pick("长边", "長邊", "Long edge", "長辺"),
+            Self::ShortEdge => locale.pick("短边", "短邊", "Short edge", "短辺"),
+        }
+    }
+
+    /// 返回 CUPS `sides=` 参数值。
+    #[must_use]
+    pub const fn cups_sides(self) -> &'static str {
+        match self {
+            Self::Simplex => "one-sided",
+            Self::LongEdge => "two-sided-long-edge",
+            Self::ShortEdge => "two-sided-short-edge",
+        }
+    }
+
+    /// 持久化到 `settings.ini` 的短键名。
+    #[must_use]
+    pub const fn as_key(self) -> &'static str {
+        match self {
+            Self::Simplex => "simplex",
+            Self::LongEdge => "long",
+            Self::ShortEdge => "short",
+        }
+    }
+
+    /// 从 `settings.ini` 键名解析双面模式（未知值安全回退默认）。
+    #[must_use]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "long" | "long-edge" => Self::LongEdge,
+            "short" | "short-edge" => Self::ShortEdge,
+            _ => Self::Simplex,
+        }
+    }
 }
 
 /// 完整打印设置（驱动内置打印预览与实际打印输出）。
@@ -182,6 +364,10 @@ pub struct PrintSettings {
     pub fit: PrintFit,
     /// 页边距预设。
     pub margin: PrintMargin,
+    /// 色彩模式。
+    pub color_mode: PrintColorMode,
+    /// 双面打印模式。
+    pub duplex: PrintDuplex,
     /// 打印份数（`1..=99`）。
     pub copies: u8,
 }
@@ -194,21 +380,14 @@ impl Default for PrintSettings {
             paper: PaperSize::A4,
             fit: PrintFit::Contain,
             margin: PrintMargin::Normal,
+            color_mode: PrintColorMode::Auto,
+            duplex: PrintDuplex::Simplex,
             copies: 1,
         }
     }
 }
 
 impl PrintSettings {
-    /// 生成面向批量/单图通用的智能默认设置（默认方向「自动」、完整适合不裁切）。
-    #[must_use]
-    pub fn with_default_printer(default_printer: Option<String>) -> Self {
-        Self {
-            printer: default_printer,
-            ..Self::default()
-        }
-    }
-
     /// 返回应用指定图片解析方向后的纸张物理宽高（毫米）。
     #[must_use]
     pub const fn sheet_mm_for_image(&self, img_w: u32, img_h: u32) -> (f32, f32) {
@@ -342,6 +521,19 @@ pub fn render_print_page_image(src: &RgbaImage, settings: &PrintSettings) -> Rgb
                 i64::from(margin_x),
                 i64::from(margin_y),
             );
+        }
+    }
+
+    if settings.color_mode == PrintColorMode::Grayscale {
+        for pixel in page.pixels_mut() {
+            let luma = (0.299 * f32::from(pixel[0])
+                + 0.587 * f32::from(pixel[1])
+                + 0.114 * f32::from(pixel[2]))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+            pixel[0] = luma;
+            pixel[1] = luma;
+            pixel[2] = luma;
         }
     }
 
@@ -605,6 +797,19 @@ pub fn build_lp_command(pages: &[(PathBuf, bool)], settings: &PrintSettings) -> 
         cmd.arg("-o").arg("orientation-requested=4");
     }
     cmd.arg("-o").arg("fit-to-page");
+    match settings.color_mode {
+        PrintColorMode::Auto => {}
+        PrintColorMode::Color => {
+            cmd.arg("-o").arg("print-color-mode=color");
+        }
+        PrintColorMode::Grayscale => {
+            cmd.arg("-o").arg("print-color-mode=monochrome");
+        }
+    }
+    if settings.duplex != PrintDuplex::Simplex {
+        cmd.arg("-o")
+            .arg(format!("sides={}", settings.duplex.cups_sides()));
+    }
     cmd.arg("--");
     for (path, _) in pages {
         cmd.arg(path);
@@ -630,6 +835,19 @@ pub fn build_lpr_command(pages: &[(PathBuf, bool)], settings: &PrintSettings) ->
         cmd.arg("-o").arg("landscape");
     }
     cmd.arg("-o").arg("fit-to-page");
+    match settings.color_mode {
+        PrintColorMode::Auto => {}
+        PrintColorMode::Color => {
+            cmd.arg("-o").arg("print-color-mode=color");
+        }
+        PrintColorMode::Grayscale => {
+            cmd.arg("-o").arg("print-color-mode=monochrome");
+        }
+    }
+    if settings.duplex != PrintDuplex::Simplex {
+        cmd.arg("-o")
+            .arg(format!("sides={}", settings.duplex.cups_sides()));
+    }
     cmd.arg("--");
     for (path, _) in pages {
         cmd.arg(path);
@@ -660,6 +878,8 @@ $manifestPath = $env:VIEWRS_PRINT_MANIFEST
 $printer = $env:VIEWRS_PRINT_PRINTER
 $paperName = $env:VIEWRS_PRINT_PAPER
 $copies = [int]$env:VIEWRS_PRINT_COPIES
+$colorMode = $env:VIEWRS_PRINT_COLOR
+$duplexMode = $env:VIEWRS_PRINT_DUPLEX
 
 $lines = [System.IO.File]::ReadAllLines($manifestPath, [System.Text.Encoding]::UTF8) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
 $pages = @()
@@ -686,6 +906,18 @@ if (-not $doc.PrinterSettings.IsValid) {
 }
 if ($copies -gt 1) {
     $doc.PrinterSettings.Copies = [int16]$copies
+}
+if ($colorMode -eq 'gray') {
+    $doc.DefaultPageSettings.Color = $false
+} elseif ($colorMode -eq 'color') {
+    $doc.DefaultPageSettings.Color = $true
+}
+if ($doc.PrinterSettings.CanDuplex) {
+    switch ($duplexMode) {
+        'long'  { $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Vertical }
+        'short' { $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Horizontal }
+        default { $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::Simplex }
+    }
 }
 # 若驱动仅暴露 Custom/本地化纸张名（如照片机、热敏机或部分虚拟 PDF 驱动），
 # 未命中标准 PaperKind 时平滑回退到打印机默认纸张，避免误伤导致无法打印。
@@ -734,6 +966,8 @@ $doc.Print()
             "VIEWRS_PRINT_COPIES",
             settings.copies.clamp(1, 99).to_string(),
         )
+        .env("VIEWRS_PRINT_COLOR", settings.color_mode.as_key())
+        .env("VIEWRS_PRINT_DUPLEX", settings.duplex.as_key())
         .creation_flags(CREATE_NO_WINDOW);
     cmd
 }
@@ -1154,7 +1388,7 @@ mod tests {
     #[test]
     fn render_print_page_matches_orientation_and_white_background() {
         let src = RgbaImage::from_pixel(400, 200, Rgba([20, 100, 200, 255]));
-        let auto = PrintSettings::with_default_printer(None);
+        let auto = PrintSettings::default();
         let page = render_print_page_image(&src, &auto);
         assert!(page.width() > page.height());
         // Corner pixel inside normal margin should remain white
@@ -1364,5 +1598,31 @@ mod tests {
             PrintError::CommandUnavailable("未检测到 lp/lpr 打印服务，请先安装 CUPS".to_owned());
         assert!(err.to_string().contains("CUPS"));
         assert_eq!(PrintError::NoImage.to_string(), "当前没有可打印的图片");
+    }
+
+    #[test]
+    fn grayscale_color_mode_desaturates_rendered_page_and_cups_passes_flags() {
+        let src = RgbaImage::from_pixel(40, 40, Rgba([220, 60, 20, 255]));
+        let settings = PrintSettings {
+            color_mode: PrintColorMode::Grayscale,
+            duplex: PrintDuplex::LongEdge,
+            ..PrintSettings::default()
+        };
+        let page = render_print_page_image(&src, &settings);
+        let center = page.get_pixel(page.width() / 2, page.height() / 2);
+        assert_eq!(center[0], center[1]);
+        assert_eq!(center[1], center[2]);
+        assert!(center[0] > 80 && center[0] < 130);
+
+        let pages = vec![(PathBuf::from("a.png"), false)];
+        let lp = build_lp_command(&pages, &settings);
+        let args: Vec<&OsStr> = lp.get_args().collect();
+        assert!(args.contains(&OsStr::new("print-color-mode=monochrome")));
+        assert!(args.contains(&OsStr::new("sides=two-sided-long-edge")));
+
+        assert_eq!(PrintColorMode::from_key("bw"), PrintColorMode::Grayscale);
+        assert_eq!(PrintColorMode::from_key("invalid"), PrintColorMode::Auto);
+        assert_eq!(PrintDuplex::from_key("short"), PrintDuplex::ShortEdge);
+        assert_eq!(PrintDuplex::from_key("invalid"), PrintDuplex::Simplex);
     }
 }

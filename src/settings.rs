@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::i18n::{LanguagePref, Locale};
+use crate::print::{
+    PaperSize, PrintColorMode, PrintDuplex, PrintFit, PrintMargin, PrintOrientation,
+};
 
 /// 可选的幻灯片自动切换间隔（秒）。
 pub const SLIDESHOW_INTERVAL_OPTIONS: &[u64] = &[1, 2, 3, 5, 8, 10];
@@ -481,6 +484,18 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     /// 单实例运行（默认关闭；开启后再次打开图片复用已有窗口，重启生效）。
     pub single_instance: bool,
+    /// 记住的上次打印纸张规格。
+    pub print_paper: PaperSize,
+    /// 记住的上次打印方向。
+    pub print_orientation: PrintOrientation,
+    /// 记住的上次打印适配模式。
+    pub print_fit: PrintFit,
+    /// 记住的上次打印页边距。
+    pub print_margin: PrintMargin,
+    /// 记住的上次打印色彩模式。
+    pub print_color_mode: PrintColorMode,
+    /// 记住的上次双面打印模式。
+    pub print_duplex: PrintDuplex,
     /// 界面语言偏好（默认跟随系统）。
     pub language: LanguagePref,
 }
@@ -512,6 +527,12 @@ impl Default for AppSettings {
             saved_window_bounds: None,
             auto_check_updates: true,
             single_instance: false,
+            print_paper: PaperSize::A4,
+            print_orientation: PrintOrientation::Auto,
+            print_fit: PrintFit::Contain,
+            print_margin: PrintMargin::Normal,
+            print_color_mode: PrintColorMode::Auto,
+            print_duplex: PrintDuplex::Simplex,
             language: LanguagePref::Auto,
         }
     }
@@ -604,6 +625,12 @@ impl AppSettings {
              window_bounds={}\n\
              auto_check_updates={}\n\
              single_instance={}\n\
+             print_paper={}\n\
+             print_orientation={}\n\
+             print_fit={}\n\
+             print_margin={}\n\
+             print_color_mode={}\n\
+             print_duplex={}\n\
              language={}\n",
             self.dark_theme,
             self.show_checkerboard,
@@ -629,6 +656,12 @@ impl AppSettings {
             saved_bounds,
             self.auto_check_updates,
             self.single_instance,
+            self.print_paper.as_key(),
+            self.print_orientation.as_key(),
+            self.print_fit.as_key(),
+            self.print_margin.as_key(),
+            self.print_color_mode.as_key(),
+            self.print_duplex.as_key(),
             self.language.as_key(),
         )
     }
@@ -791,6 +824,24 @@ impl AppSettings {
                     if let Ok(b) = val.parse::<bool>() {
                         s.single_instance = b;
                     }
+                }
+                "print_paper" => {
+                    s.print_paper = PaperSize::from_key(val);
+                }
+                "print_orientation" => {
+                    s.print_orientation = PrintOrientation::from_key(val);
+                }
+                "print_fit" => {
+                    s.print_fit = PrintFit::from_key(val);
+                }
+                "print_margin" => {
+                    s.print_margin = PrintMargin::from_key(val);
+                }
+                "print_color_mode" => {
+                    s.print_color_mode = PrintColorMode::from_key(val);
+                }
+                "print_duplex" => {
+                    s.print_duplex = PrintDuplex::from_key(val);
                 }
                 "language" => {
                     if let Some(lang) = LanguagePref::from_key(val) {
@@ -998,6 +1049,12 @@ mod tests {
             }),
             auto_check_updates: false,
             single_instance: true,
+            print_paper: PaperSize::A3,
+            print_orientation: PrintOrientation::Landscape,
+            print_fit: PrintFit::Cover,
+            print_margin: PrintMargin::None,
+            print_color_mode: PrintColorMode::Grayscale,
+            print_duplex: PrintDuplex::LongEdge,
             language: LanguagePref::JaJp,
         };
         let ini = custom.to_ini();

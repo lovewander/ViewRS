@@ -24,9 +24,16 @@ impl ViewRsApp {
         };
 
         let existing_default = self.available_printers.first().cloned();
-        self.print_settings = print::PrintSettings::with_default_printer(
-            self.print_settings.printer.clone().or(existing_default),
-        );
+        self.print_settings = print::PrintSettings {
+            printer: self.print_settings.printer.clone().or(existing_default),
+            orientation: self.settings.print_orientation,
+            paper: self.settings.print_paper,
+            fit: self.settings.print_fit,
+            margin: self.settings.print_margin,
+            color_mode: self.settings.print_color_mode,
+            duplex: self.settings.print_duplex,
+            copies: 1,
+        };
         self.print_selected.clear();
         self.print_selected.insert(self.current_index);
         self.print_preview_cursor = 0;
@@ -163,6 +170,13 @@ impl ViewRsApp {
             })
             .collect();
         let settings = self.print_settings.clone();
+        self.settings.print_paper = settings.paper;
+        self.settings.print_orientation = settings.orientation;
+        self.settings.print_fit = settings.fit;
+        self.settings.print_margin = settings.margin;
+        self.settings.print_color_mode = settings.color_mode;
+        self.settings.print_duplex = settings.duplex;
+        self.persist_settings();
         self.print_submitting = true;
         cx.notify();
 
@@ -580,12 +594,15 @@ impl ViewRsApp {
             );
 
         let mut left_panel = div()
+            .id("print-left-panel")
             .w(px(288.0))
             .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scroll()
             .pr_4()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2p5()
             .border_r_1()
             .border_color(rgb(palette.border_color))
             .child(printer_section);
@@ -653,10 +670,9 @@ impl ViewRsApp {
                 .child(range_row);
 
             if self.print_show_picker {
+                // 不再设置内层 `max_h` 与独立滚动，避免与外层 `print-left-panel` 发生双重滚动打架。
                 let mut picker = div()
                     .id("print-file-picker")
-                    .max_h(px(110.0))
-                    .overflow_y_scroll()
                     .p_1()
                     .flex()
                     .flex_col()
@@ -717,11 +733,73 @@ impl ViewRsApp {
             left_panel = left_panel.child(range_section);
         }
 
+        let mut color_row = div().flex().gap_2();
+        for mode in print::PrintColorMode::ALL {
+            let active = settings.color_mode == mode;
+            color_row = color_row.child(print_segment_btn(
+                match mode {
+                    print::PrintColorMode::Auto => "print-color-auto",
+                    print::PrintColorMode::Color => "print-color-color",
+                    print::PrintColorMode::Grayscale => "print-color-gray",
+                },
+                mode.label(locale),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.print_settings.color_mode = mode;
+                    cx.notify();
+                }),
+            ));
+        }
+        let color_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(locale.pick("色彩", "色彩", "Color", "カラー")),
+            )
+            .child(color_row);
+
+        let mut duplex_row = div().flex().gap_2();
+        for duplex in print::PrintDuplex::ALL {
+            let active = settings.duplex == duplex;
+            duplex_row = duplex_row.child(print_segment_btn(
+                match duplex {
+                    print::PrintDuplex::Simplex => "print-duplex-simplex",
+                    print::PrintDuplex::LongEdge => "print-duplex-long",
+                    print::PrintDuplex::ShortEdge => "print-duplex-short",
+                },
+                duplex.label(locale),
+                active,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.print_settings.duplex = duplex;
+                    cx.notify();
+                }),
+            ));
+        }
+        let duplex_group = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .child(locale.pick("双面", "雙面", "Duplex", "両面")),
+            )
+            .child(duplex_row);
+
         left_panel = left_panel
             .child(orient_group)
             .child(paper_group)
             .child(fit_group)
             .child(margin_group)
+            .child(color_group)
+            .child(duplex_group)
             .child(copies_group);
 
         let sheet_preview = div()
@@ -856,7 +934,8 @@ impl ViewRsApp {
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .w_full()
             .max_w(px(860.0))
-            .max_h_full()
+            .h_full()
+            .max_h(px(680.0))
             .p_5()
             .flex()
             .flex_col()
@@ -901,7 +980,9 @@ impl ViewRsApp {
             )
             .child(
                 div()
-                    .min_h(px(470.0))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .flex()
                     .gap_4()
                     .child(left_panel)
