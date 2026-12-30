@@ -60,6 +60,8 @@ impl ViewRsApp {
             .grid_cols(3)
             .gap_1p5();
 
+        let mut has_raw_group = false;
+        let mut raw_details_grid: Option<Stateful<Div>> = None;
         if self.assoc_loading && self.assoc_items.is_empty() {
             assoc_grid = div()
                 .id("assoc-grid")
@@ -150,6 +152,7 @@ impl ViewRsApp {
             }
 
             if !raw_items.is_empty() {
+                has_raw_group = true;
                 let raw_total = raw_items.len();
                 let raw_selected = raw_items
                     .iter()
@@ -235,10 +238,83 @@ impl ViewRsApp {
                                 .child(raw_status),
                         ),
                 );
+
+                if self.assoc_expand_raw {
+                    let mut sub_grid = div()
+                        .id("assoc-raw-details-grid")
+                        .w_full()
+                        .px_3()
+                        .pb_3()
+                        .pt_2()
+                        .grid()
+                        .grid_cols(3)
+                        .gap_1p5();
+                    for (r_idx, item) in raw_items.into_iter().enumerate() {
+                        let checked = self.assoc_selected.contains(item.ext);
+                        let ext_tile = item.ext.to_owned();
+                        let handler_color = if item.is_default {
+                            palette.accent
+                        } else {
+                            palette.text_muted
+                        };
+                        sub_grid = sub_grid.child(
+                            div()
+                                .id(("assoc-raw-sub", r_idx))
+                                .min_w_0()
+                                .h(px(28.0))
+                                .px_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgb(if checked {
+                                    palette.hover_bg
+                                } else {
+                                    palette.canvas_bg
+                                }))
+                                .border_1()
+                                .border_color(rgb(if checked {
+                                    palette.accent
+                                } else {
+                                    palette.border_color
+                                }))
+                                .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.assoc_selected.contains(&ext_tile) {
+                                        this.assoc_selected.remove(&ext_tile);
+                                    } else {
+                                        this.assoc_selected.insert(ext_tile.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(if checked {
+                                            palette.accent
+                                        } else {
+                                            palette.text_primary
+                                        }))
+                                        .child(format!(".{}", item.ext)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(handler_color))
+                                        .truncate()
+                                        .max_w(px(60.0))
+                                        .child(item.current_handler.clone()),
+                                ),
+                        );
+                    }
+                    raw_details_grid = Some(sub_grid);
+                }
             }
         }
 
-        let assoc_card = div()
+        let mut assoc_card = div()
             .flex_shrink_0()
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
@@ -247,7 +323,64 @@ impl ViewRsApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(assoc_grid)
+            .child(assoc_grid);
+        if let Some(sub_grid) = raw_details_grid {
+            assoc_card = assoc_card
+                .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
+                .child(sub_grid);
+        }
+        let mut footer_left = div().flex().items_center().gap_2().child(
+            div()
+                .id("assoc-os-settings-btn")
+                .h(px(28.0))
+                .px_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(palette.border_color))
+                .bg(rgb(palette.canvas_bg))
+                .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(palette.text_primary))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_system_default_apps(cx);
+                }))
+                .child(locale.pick(
+                    "打开系统设置…",
+                    "開啟系統設定…",
+                    "System Settings…",
+                    "システム設定を開く…",
+                )),
+        );
+        if has_raw_group {
+            footer_left = footer_left.child(
+                div()
+                    .id("assoc-raw-expand-btn")
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(palette.hover_bg)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(rgb(palette.text_muted))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.assoc_expand_raw = !this.assoc_expand_raw;
+                        cx.notify();
+                    }))
+                    .child(if self.assoc_expand_raw {
+                        locale.pick("收起 RAW ▴", "收起 RAW ▴", "Hide RAW ▴", "RAW を閉じる ▴")
+                    } else {
+                        locale.pick("RAW 明细 ▾", "RAW 明細 ▾", "RAW details ▾", "RAW 詳細 ▾")
+                    }),
+            );
+        }
+        let assoc_card = assoc_card
             .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
             .child(
                 div()
@@ -256,32 +389,7 @@ impl ViewRsApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .id("assoc-os-settings-btn")
-                            .h(px(28.0))
-                            .px_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(rgb(palette.border_color))
-                            .bg(rgb(palette.canvas_bg))
-                            .hover(move |style| style.bg(rgb(palette.hover_bg)))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(rgb(palette.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_system_default_apps(cx);
-                            }))
-                            .child(locale.pick(
-                                "打开系统设置…",
-                                "開啟系統設定…",
-                                "System Settings…",
-                                "システム設定を開く…",
-                            )),
-                    )
+                    .child(footer_left)
                     .child(
                         div()
                             .id("assoc-apply-btn")
