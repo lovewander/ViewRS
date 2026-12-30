@@ -77,7 +77,12 @@ impl ViewRsApp {
                     "関連付け状態を読み込み中…",
                 ));
         } else {
+            let mut raw_items = Vec::new();
             for (idx, item) in self.assoc_items.iter().enumerate() {
+                if crate::raw_preview::is_raw_extension(item.ext) {
+                    raw_items.push(item);
+                    continue;
+                }
                 let checked = self.assoc_selected.contains(item.ext);
                 let ext_tile = item.ext.to_owned();
                 let handler_color = if item.is_default {
@@ -140,6 +145,94 @@ impl ViewRsApp {
                                 .truncate()
                                 .max_w(px(64.0))
                                 .child(item.current_handler.clone()),
+                        ),
+                );
+            }
+
+            if !raw_items.is_empty() {
+                let raw_total = raw_items.len();
+                let raw_selected = raw_items
+                    .iter()
+                    .filter(|item| self.assoc_selected.contains(item.ext))
+                    .count();
+                let raw_defaults = raw_items.iter().filter(|item| item.is_default).count();
+                let all_checked = raw_selected == raw_total;
+                let any_checked = raw_selected > 0;
+                let raw_status = if raw_defaults == raw_total {
+                    "ViewRS".to_owned()
+                } else if raw_selected > 0 && raw_selected < raw_total {
+                    format!("{raw_selected}/{raw_total}")
+                } else if raw_defaults > 0 {
+                    format!("{raw_defaults}/{raw_total}")
+                } else {
+                    locale
+                        .pick("共 {n} 项", "共 {n} 項", "{n} exts", "{n} 形式")
+                        .replace("{n}", &raw_total.to_string())
+                };
+                let status_color = if raw_defaults == raw_total {
+                    palette.accent
+                } else {
+                    palette.text_muted
+                };
+
+                assoc_grid = assoc_grid.child(
+                    div()
+                        .id("assoc-item-raw-group")
+                        .min_w_0()
+                        .h(px(32.0))
+                        .px_2p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .bg(rgb(if any_checked {
+                            palette.hover_bg
+                        } else {
+                            palette.canvas_bg
+                        }))
+                        .border_1()
+                        .border_color(rgb(if any_checked {
+                            palette.accent
+                        } else {
+                            palette.border_color
+                        }))
+                        .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if all_checked {
+                                for &ext in crate::raw_preview::RAW_EXTENSIONS {
+                                    this.assoc_selected.remove(ext);
+                                }
+                            } else {
+                                for &ext in crate::raw_preview::RAW_EXTENSIONS {
+                                    this.assoc_selected.insert(ext.to_owned());
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if any_checked {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if any_checked {
+                                    palette.accent
+                                } else {
+                                    palette.text_primary
+                                }))
+                                .child("RAW"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(status_color))
+                                .truncate()
+                                .max_w(px(64.0))
+                                .child(raw_status),
                         ),
                 );
             }
@@ -291,7 +384,19 @@ impl ViewRsApp {
                                 )),
                         ),
                 )
-                .child(assoc_card),
+                .child(assoc_card)
+                .child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgb(palette.text_muted))
+                        .child(locale.pick(
+                            "未占用格式点「应用」立即生效；已被系统占用的格式（如 JPG/PNG）需在系统设置中手动确认。",
+                            "未佔用格式點「套用」立即生效；已被系統佔用的格式（如 JPG/PNG）需在系統設定中手動確認。",
+                            "Unclaimed formats apply immediately; formats locked by the OS (e.g. JPG/PNG) require manual confirmation in System Settings.",
+                            "未関連付けの形式は「適用」で即座に反映されます。OS に固定された形式（JPG/PNG など）はシステム設定で手動確認が必要です。",
+                        )),
+                ),
         );
 
         #[cfg(target_os = "windows")]
