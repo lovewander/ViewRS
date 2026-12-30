@@ -23,6 +23,134 @@ const EDITOR_PREVIEW_MAX_EDGE: u32 = 2048;
 const EDITOR_MIN_ZOOM: f32 = 1.0;
 const EDITOR_MAX_ZOOM: f32 = 8.0;
 
+fn hit_test_crop_handle(
+    px_x: f32,
+    px_y: f32,
+    crop: CropRect,
+    draw_w: f32,
+    draw_h: f32,
+) -> Option<(bool, bool, bool, bool)> {
+    const HIT_PX: f32 = 12.0;
+    let x0 = crop.x * draw_w;
+    let y0 = crop.y * draw_h;
+    let x1 = (crop.x + crop.w) * draw_w;
+    let y1 = (crop.y + crop.h) * draw_h;
+
+    if px_x < x0 - HIT_PX || px_x > x1 + HIT_PX || px_y < y0 - HIT_PX || px_y > y1 + HIT_PX {
+        return None;
+    }
+
+    let near_left = (px_x - x0).abs() <= HIT_PX;
+    let near_right = (px_x - x1).abs() <= HIT_PX;
+    let near_top = (px_y - y0).abs() <= HIT_PX;
+    let near_bottom = (px_y - y1).abs() <= HIT_PX;
+
+    let left = near_left && (!near_right || (px_x - x0).abs() <= (px_x - x1).abs());
+    let right = near_right && !left;
+    let top = near_top && (!near_bottom || (px_y - y0).abs() <= (px_y - y1).abs());
+    let bottom = near_bottom && !top;
+
+    if left || right || top || bottom {
+        Some((left, right, top, bottom))
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resize_crop_rect(
+    orig: CropRect,
+    dx: f32,
+    dy: f32,
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
+    aspect_ratio: Option<f32>,
+    draw_w: f32,
+    draw_h: f32,
+    min_span: f32,
+) -> CropRect {
+    let mut x0 = orig.x;
+    let mut y0 = orig.y;
+    let mut x1 = orig.x + orig.w;
+    let mut y1 = orig.y + orig.h;
+
+    if left {
+        x0 = (orig.x + dx).clamp(0.0, (x1 - min_span).max(0.0));
+    }
+    if right {
+        x1 = (orig.x + orig.w + dx).clamp((x0 + min_span).min(1.0), 1.0);
+    }
+    if top {
+        y0 = (orig.y + dy).clamp(0.0, (y1 - min_span).max(0.0));
+    }
+    if bottom {
+        y1 = (orig.y + orig.h + dy).clamp((y0 + min_span).min(1.0), 1.0);
+    }
+
+    if let Some(target_ratio) = aspect_ratio
+        && draw_w > 0.0
+        && draw_h > 0.0
+    {
+        let norm_ratio = target_ratio * (draw_h / draw_w);
+        if norm_ratio.is_finite() && norm_ratio > 0.0 {
+            let w = (x1 - x0).max(min_span);
+            let h = (y1 - y0).max(min_span);
+            if left || right {
+                let mut next_h = w / norm_ratio;
+                let max_h = if top {
+                    y1
+                } else if bottom {
+                    1.0 - y0
+                } else {
+                    1.0
+                };
+                if next_h > max_h {
+                    next_h = max_h;
+                    let next_w = next_h * norm_ratio;
+                    if left {
+                        x0 = (x1 - next_w).max(0.0);
+                    } else {
+                        x1 = (x0 + next_w).min(1.0);
+                    }
+                }
+                if top {
+                    y0 = (y1 - next_h).max(0.0);
+                } else if bottom {
+                    y1 = (y0 + next_h).min(1.0);
+                } else {
+                    let cy = (y0 + y1) * 0.5;
+                    y0 = (cy - next_h * 0.5).clamp(0.0, (1.0 - next_h).max(0.0));
+                    y1 = (y0 + next_h).min(1.0);
+                }
+            } else {
+                let mut next_w = h * norm_ratio;
+                if next_w > 1.0 {
+                    next_w = 1.0;
+                    let next_h = next_w / norm_ratio;
+                    if top {
+                        y0 = (y1 - next_h).max(0.0);
+                    } else {
+                        y1 = (y0 + next_h).min(1.0);
+                    }
+                }
+                let cx = (x0 + x1) * 0.5;
+                x0 = (cx - next_w * 0.5).clamp(0.0, (1.0 - next_w).max(0.0));
+                x1 = (x0 + next_w).min(1.0);
+            }
+        }
+    }
+
+    CropRect {
+        x: x0,
+        y: y0,
+        w: (x1 - x0).max(min_span),
+        h: (y1 - y0).max(min_span),
+    }
+    .clamped()
+}
+
 fn clamp_editor_pan(
     pan_x: f32,
     pan_y: f32,
@@ -340,10 +468,16 @@ impl ViewRsApp {
         let zoom_pct = (zoom * 100.0).round() as u32;
 
         let crop = edits.crop.clamped();
-        let cx_px = crop.x * draw_w;
-        let cy_px = crop.y * draw_h;
-        let cw_px = crop.w * draw_w;
-        let ch_px = crop.h * draw_h;
+        let cx_px = (crop.x * draw_w).round();
+        let cy_px = (crop.y * draw_h).round();
+        let cw_px = (crop.w * draw_w)
+            .round()
+            .max(1.0)
+            .min((draw_w - cx_px).max(1.0));
+        let ch_px = (crop.h * draw_h)
+            .round()
+            .max(1.0)
+            .min((draw_h - cy_px).max(1.0));
         let (_, _, out_cw, out_ch) = crop.to_pixel_rect(img_w, img_h);
 
         let mut aspect_row_1 = div().flex().gap_2();
@@ -648,7 +782,104 @@ impl ViewRsApp {
                     .w(px(cw_px))
                     .h(px(ch_px))
                     .border_2()
-                    .border_color(rgb(palette.accent)),
+                    .border_color(rgb(palette.accent))
+                    // 四角与四边缩放手柄提示（视觉大小 9×9px / 18×5px，命中热区在 on_mouse_down 中为 12px）。
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-4.0))
+                            .top(px(-4.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-4.0))
+                            .top(px(-4.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-4.0))
+                            .bottom(px(-4.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-4.0))
+                            .bottom(px(-4.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px((cw_px * 0.5 - 9.0).max(0.0)))
+                            .top(px(-3.0))
+                            .w(px(18.0))
+                            .h(px(5.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px((cw_px * 0.5 - 9.0).max(0.0)))
+                            .bottom(px(-3.0))
+                            .w(px(18.0))
+                            .h(px(5.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(-3.0))
+                            .top(px((ch_px * 0.5 - 9.0).max(0.0)))
+                            .w(px(5.0))
+                            .h(px(18.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(-3.0))
+                            .top(px((ch_px * 0.5 - 9.0).max(0.0)))
+                            .w(px(5.0))
+                            .h(px(18.0))
+                            .rounded(px(2.0))
+                            .bg(rgb(0xffffff))
+                            .border_1()
+                            .border_color(rgb(palette.accent)),
+                    ),
             );
 
         let crop_stage = div()
@@ -693,9 +924,25 @@ impl ViewRsApp {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
-                    let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                    let rel_x = f32::from(ev.position.x) - stage_left;
+                    let rel_y = f32::from(ev.position.y) - stage_top;
+                    let nx = (rel_x / draw_w).clamp(0.0, 1.0);
+                    let ny = (rel_y / draw_h).clamp(0.0, 1.0);
                     let cur = this.editor_edits.crop.clamped();
+                    if let Some((left, right, top, bottom)) =
+                        hit_test_crop_handle(rel_x, rel_y, cur, draw_w, draw_h)
+                    {
+                        this.editor_crop_drag = Some(CropDragMode::Resize {
+                            start_x: nx,
+                            start_y: ny,
+                            orig: cur,
+                            left,
+                            right,
+                            top,
+                            bottom,
+                        });
+                        return;
+                    }
                     let inside = !cur.is_full()
                         && nx >= cur.x
                         && nx <= cur.x + cur.w
@@ -741,105 +988,6 @@ impl ViewRsApp {
                             orig_pan_y: pan_y,
                         });
                     }
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let Some(mode) = this.editor_crop_drag else {
-                    return;
-                };
-                match mode {
-                    CropDragMode::Pan {
-                        start_x,
-                        start_y,
-                        orig_pan_x,
-                        orig_pan_y,
-                    } => {
-                        let dx = f32::from(ev.position.x) - start_x;
-                        let dy = f32::from(ev.position.y) - start_y;
-                        let (npx, npy) = clamp_editor_pan(
-                            orig_pan_x + dx,
-                            orig_pan_y + dy,
-                            draw_w,
-                            draw_h,
-                            stage_box_w,
-                            stage_box_h,
-                        );
-                        this.editor_pan_x = npx;
-                        this.editor_pan_y = npy;
-                    }
-                    CropDragMode::Move {
-                        start_x,
-                        start_y,
-                        orig,
-                    } => {
-                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
-                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
-                        this.editor_edits.crop = CropRect {
-                            x: orig.x + (nx - start_x),
-                            y: orig.y + (ny - start_y),
-                            w: orig.w,
-                            h: orig.h,
-                        }
-                        .clamped();
-                    }
-                    CropDragMode::Draw { start_x, start_y } => {
-                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
-                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
-                        let min_span = (0.04 / zoom).max(0.008);
-                        let mut dx = (nx - start_x).abs().max(min_span);
-                        let mut dy = (ny - start_y).abs().max(min_span);
-                        if let Some(target_ratio) = this.editor_edits.crop_aspect.ratio() {
-                            let norm_ratio = target_ratio * (draw_h / draw_w);
-                            dy = dx / norm_ratio;
-                            if start_y + dy > 1.0 && ny >= start_y {
-                                dy = (1.0 - start_y).max(min_span);
-                                dx = dy * norm_ratio;
-                            } else if start_y - dy < 0.0 && ny < start_y {
-                                dy = start_y.max(min_span);
-                                dx = dy * norm_ratio;
-                            }
-                        }
-                        let x = if nx >= start_x { start_x } else { start_x - dx };
-                        let y = if ny >= start_y { start_y } else { start_y - dy };
-                        this.editor_edits.crop = CropRect { x, y, w: dx, h: dy }.clamped();
-                    }
-                }
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Right,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Middle,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
                 }),
             )
             .child(crop_image_layer);
@@ -1138,6 +1286,167 @@ impl ViewRsApp {
             .items_center()
             .justify_center()
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                cx.stop_propagation();
+                let Some(mode) = this.editor_crop_drag else {
+                    return;
+                };
+                let mut changed = false;
+                match mode {
+                    CropDragMode::Pan {
+                        start_x,
+                        start_y,
+                        orig_pan_x,
+                        orig_pan_y,
+                    } => {
+                        let dx = f32::from(ev.position.x) - start_x;
+                        let dy = f32::from(ev.position.y) - start_y;
+                        let (npx, npy) = clamp_editor_pan(
+                            orig_pan_x + dx,
+                            orig_pan_y + dy,
+                            draw_w,
+                            draw_h,
+                            stage_box_w,
+                            stage_box_h,
+                        );
+                        if (npx - this.editor_pan_x).abs() > 0.25
+                            || (npy - this.editor_pan_y).abs() > 0.25
+                        {
+                            this.editor_pan_x = npx;
+                            this.editor_pan_y = npy;
+                            changed = true;
+                        }
+                    }
+                    CropDragMode::Move {
+                        start_x,
+                        start_y,
+                        orig,
+                    } => {
+                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                        let next = CropRect {
+                            x: orig.x + (nx - start_x),
+                            y: orig.y + (ny - start_y),
+                            w: orig.w,
+                            h: orig.h,
+                        }
+                        .clamped();
+                        let prev = this.editor_edits.crop;
+                        if (next.x - prev.x).abs() > 1e-4
+                            || (next.y - prev.y).abs() > 1e-4
+                            || (next.w - prev.w).abs() > 1e-4
+                            || (next.h - prev.h).abs() > 1e-4
+                        {
+                            this.editor_edits.crop = next;
+                            changed = true;
+                        }
+                    }
+                    CropDragMode::Resize {
+                        start_x,
+                        start_y,
+                        orig,
+                        left,
+                        right,
+                        top,
+                        bottom,
+                    } => {
+                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                        let min_span = (0.04 / zoom).max(0.008);
+                        let next = resize_crop_rect(
+                            orig,
+                            nx - start_x,
+                            ny - start_y,
+                            left,
+                            right,
+                            top,
+                            bottom,
+                            this.editor_edits.crop_aspect.ratio(),
+                            draw_w,
+                            draw_h,
+                            min_span,
+                        );
+                        let prev = this.editor_edits.crop;
+                        if (next.x - prev.x).abs() > 1e-4
+                            || (next.y - prev.y).abs() > 1e-4
+                            || (next.w - prev.w).abs() > 1e-4
+                            || (next.h - prev.h).abs() > 1e-4
+                        {
+                            this.editor_edits.crop = next;
+                            changed = true;
+                        }
+                    }
+                    CropDragMode::Draw { start_x, start_y } => {
+                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                        let min_span = (0.04 / zoom).max(0.008);
+                        let mut dx = (nx - start_x).abs().max(min_span);
+                        let mut dy = (ny - start_y).abs().max(min_span);
+                        if let Some(target_ratio) = this.editor_edits.crop_aspect.ratio() {
+                            let norm_ratio = target_ratio * (draw_h / draw_w);
+                            dy = dx / norm_ratio;
+                            if start_y + dy > 1.0 && ny >= start_y {
+                                dy = (1.0 - start_y).max(min_span);
+                                dx = dy * norm_ratio;
+                            } else if start_y - dy < 0.0 && ny < start_y {
+                                dy = start_y.max(min_span);
+                                dx = dy * norm_ratio;
+                            }
+                        }
+                        let x = if nx >= start_x { start_x } else { start_x - dx };
+                        let y = if ny >= start_y { start_y } else { start_y - dy };
+                        let next = CropRect { x, y, w: dx, h: dy }.clamped();
+                        let prev = this.editor_edits.crop;
+                        if (next.x - prev.x).abs() > 1e-4
+                            || (next.y - prev.y).abs() > 1e-4
+                            || (next.w - prev.w).abs() > 1e-4
+                            || (next.h - prev.h).abs() > 1e-4
+                        {
+                            this.editor_edits.crop = next;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)),
@@ -1178,5 +1487,39 @@ mod tests {
         );
         assert!((z_back - 1.0).abs() < 1e-4);
         assert_eq!((px_back, py_back), (0.0, 0.0));
+    }
+
+    #[test]
+    fn crop_handle_hit_test_and_free_resize_work_within_bounds() {
+        let crop = CropRect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.5,
+            h: 0.5,
+        };
+        // 400x400 stage: top-left corner at (80, 80), bottom-right at (280, 280)
+        assert_eq!(
+            hit_test_crop_handle(82.0, 82.0, crop, 400.0, 400.0),
+            Some((true, false, true, false))
+        );
+        assert_eq!(
+            hit_test_crop_handle(280.0, 180.0, crop, 400.0, 400.0),
+            Some((false, true, false, false))
+        );
+        assert_eq!(hit_test_crop_handle(180.0, 180.0, crop, 400.0, 400.0), None);
+
+        let grown = resize_crop_rect(
+            crop, 0.2, 0.1, false, true, false, true, None, 400.0, 400.0, 0.04,
+        );
+        assert!((grown.x - 0.2).abs() < 1e-4);
+        assert!((grown.y - 0.2).abs() < 1e-4);
+        assert!((grown.w - 0.7).abs() < 1e-4);
+        assert!((grown.h - 0.6).abs() < 1e-4);
+
+        let shrunk = resize_crop_rect(
+            crop, 0.15, 0.0, true, false, false, false, None, 400.0, 400.0, 0.04,
+        );
+        assert!((shrunk.x - 0.35).abs() < 1e-4);
+        assert!((shrunk.w - 0.35).abs() < 1e-4);
     }
 }
