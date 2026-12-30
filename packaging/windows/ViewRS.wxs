@@ -44,46 +44,21 @@
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\ViewRS" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS\Capabilities" Name="ApplicationName" Type="string" Value="ViewRS" />
+        <RegistryValue Root="HKCU" Key="Software\ViewRS\Capabilities" Name="ApplicationDescription" Type="string" Value="极简跨平台 GPU 加速图片查看器" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="ViewRS" Type="string" Value="Software\ViewRS\Capabilities" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\viewrs.exe" Type="string" Value="[INSTALLFOLDER]viewrs.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\viewrs.exe" Name="Path" Type="string" Value="[INSTALLFOLDER]" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe" Name="FriendlyAppName" Type="string" Value="ViewRS" />
         <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]viewrs.exe&quot; &quot;%1&quot;" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jpg" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jpeg" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".png" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".webp" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".gif" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".bmp" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tif" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tiff" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".ico" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".qoi" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".tga" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".svg" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".svgz" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".jxl" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".cr2" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".cr3" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".crw" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".nef" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".nrw" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".arw" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".sr2" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".srf" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".dng" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".raf" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".orf" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".rw2" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".pef" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".srw" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".x3f" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".mrw" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".erf" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".kdc" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".dcr" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".iiq" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".3fr" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".rwl" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".gpr" Type="string" Value="" />
-        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".raw" Type="string" Value="" />
+        <!-- 卸载时一并清理应用内「设置 → 默认应用 / 缩略图扩展」写入的 HKCU 残留键（与 ViewRS.iss 对齐，refs #65） -->
+        <RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\ViewRS" />
+        <RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\Classes\Applications\viewrs.exe" />
+        <RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\Classes\CLSID\{6C8F4B2A-9D1E-4A3F-B7C5-8E2D1F0A9B34}" />
+        <?foreach Ext in jpg;jpeg;png;webp;gif;bmp;tif;tiff;ico;qoi;pnm;ppm;pgm;pbm;tga;svg;svgz;jxl;avif;cr2;cr3;crw;nef;nrw;arw;sr2;srf;dng;raf;orf;rw2;pef;srw;x3f;mrw;erf;kdc;dcr;iiq;3fr;rwl;gpr;raw?>
+          <RegistryValue Root="HKCU" Key="Software\Classes\Applications\viewrs.exe\SupportedTypes" Name=".$(var.Ext)" Type="string" Value="" />
+          <RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\Classes\ViewRS.Image.$(var.Ext)" />
+        <?endforeach?>
       </Component>
       <Component Id="ThumbnailProvider" Guid="D1F4A8C2-5E9B-43A7-8F1C-2B6D9E4A7C55" Win64="yes">
         <File Id="ViewRSThumbDll" Source="$(var.ThumbDllPath)" />
