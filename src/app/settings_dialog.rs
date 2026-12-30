@@ -222,8 +222,8 @@ impl ViewRsApp {
             gpui::WindowBounds::Maximized(b) => (b, true),
             gpui::WindowBounds::Fullscreen(_) => return,
         };
-        let w = f32::from(bounds.size.width).round().max(320.0) as u32;
-        let h = f32::from(bounds.size.height).round().max(240.0) as u32;
+        let w = f32::from(bounds.size.width).round().max(560.0) as u32;
+        let h = f32::from(bounds.size.height).round().max(420.0) as u32;
         self.settings.saved_window_bounds = Some(settings::SavedWindowBounds {
             x: f32::from(bounds.origin.x).round() as i32,
             y: f32::from(bounds.origin.y).round() as i32,

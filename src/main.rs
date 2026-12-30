@@ -85,6 +85,9 @@ fn effective_work_area(
     }
 }
 
+const WINDOW_MIN_WIDTH: f32 = 560.0;
+const WINDOW_MIN_HEIGHT: f32 = 420.0;
+
 /// 将窗口矩形收缩并平移至目标显示器的可见工作区内，防止换到小屏/低分辨率屏幕时超出显示。
 fn clamp_bounds_to_work_area(
     bounds: Bounds<gpui::Pixels>,
@@ -95,8 +98,8 @@ fn clamp_bounds_to_work_area(
     let work_w = f32::from(work_area.size.width).max(1.0);
     let work_h = f32::from(work_area.size.height).max(1.0);
 
-    let min_w = 320.0_f32.min(work_w);
-    let min_h = 240.0_f32.min(work_h);
+    let min_w = WINDOW_MIN_WIDTH.min(work_w);
+    let min_h = WINDOW_MIN_HEIGHT.min(work_h);
     let clamped_w = f32::from(bounds.size.width).clamp(min_w, work_w);
     let clamped_h = f32::from(bounds.size.height).clamp(min_h, work_h);
 
@@ -121,8 +124,8 @@ fn center_size_in_work_area(
     let work_w = f32::from(work_area.size.width).max(1.0);
     let work_h = f32::from(work_area.size.height).max(1.0);
 
-    let min_w = 320.0_f32.min(work_w);
-    let min_h = 240.0_f32.min(work_h);
+    let min_w = WINDOW_MIN_WIDTH.min(work_w);
+    let min_h = WINDOW_MIN_HEIGHT.min(work_h);
     let clamped_w = f32::from(desired.width).clamp(min_w, work_w);
     let clamped_h = f32::from(desired.height).clamp(min_h, work_h);
 
@@ -165,7 +168,10 @@ fn resolve_startup_window_bounds(
             };
             let bounds = Bounds::new(
                 point(px(saved.x as f32), px(saved.y as f32)),
-                size(px(saved.w.max(320) as f32), px(saved.h.max(240) as f32)),
+                size(
+                    px(saved.w.max(WINDOW_MIN_WIDTH as u32) as f32),
+                    px(saved.h.max(WINDOW_MIN_HEIGHT as u32) as f32),
+                ),
             );
             let display_rects: Vec<Bounds<gpui::Pixels>> =
                 displays.iter().map(|d| d.bounds()).collect();
@@ -352,7 +358,7 @@ fn main() {
             window_bounds: Some(window_bounds),
             display_id,
             app_id: Some("viewrs".to_owned()),
-            window_min_size: Some(size(px(320.0), px(240.0))),
+            window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ViewRS".into()),
                 appears_transparent: true,
