@@ -651,7 +651,8 @@ impl ViewRsApp {
                         ),
                         theme,
                     ))
-                    .h(px(24.0))
+                    .min_h(px(24.0))
+                    .py_0p5()
                     .px_2p5()
                     .mr_1()
                     .flex()
@@ -1231,7 +1232,8 @@ impl ViewRsApp {
                     .id("anim-toggle-btn")
                     .tooltip(build_tooltip(tip, self.theme))
                     .px_2()
-                    .h(px(24.0))
+                    .min_h(px(24.0))
+                    .py_0p5()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -1412,7 +1414,8 @@ impl ViewRsApp {
                         ),
                         self.theme,
                     ))
-                    .h(px(28.0))
+                    .min_h(px(28.0))
+                    .py_0p5()
                     .w(px(56.0))
                     .flex_shrink_0()
                     .overflow_hidden()

@@ -35,7 +35,8 @@ impl ViewRsApp {
              on_click: fn(&mut ViewRsApp, &mut Context<ViewRsApp>)| {
                 div()
                     .id(id)
-                    .h(px(24.0))
+                    .min_h(px(24.0))
+                    .py_0p5()
                     .px_2p5()
                     .rounded_full()
                     .cursor_pointer()
@@ -97,8 +98,9 @@ impl ViewRsApp {
                     div()
                         .id(("assoc-item", idx))
                         .min_w_0()
-                        .h(px(32.0))
+                        .min_h(px(32.0))
                         .px_2p5()
+                        .py_1()
                         .rounded_lg()
                         .cursor_pointer()
                         .bg(rgb(if checked {
@@ -182,8 +184,9 @@ impl ViewRsApp {
                     div()
                         .id("assoc-item-raw-group")
                         .min_w_0()
-                        .h(px(32.0))
+                        .min_h(px(32.0))
                         .px_2p5()
+                        .py_1()
                         .rounded_lg()
                         .cursor_pointer()
                         .bg(rgb(if any_checked {
@@ -261,8 +264,9 @@ impl ViewRsApp {
                             div()
                                 .id(("assoc-raw-sub", r_idx))
                                 .min_w_0()
-                                .h(px(28.0))
+                                .min_h(px(30.0))
                                 .px_2()
+                                .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
                                 .bg(rgb(if checked {
@@ -329,11 +333,13 @@ impl ViewRsApp {
                 .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
                 .child(sub_grid);
         }
-        let mut footer_left = div().flex().items_center().gap_2().child(
+        let mut footer_left = div().flex().flex_wrap().items_center().gap_2().child(
             div()
                 .id("assoc-os-settings-btn")
-                .h(px(28.0))
+                .min_h(px(30.0))
                 .px_3()
+                .py_1()
+                .flex_shrink_0()
                 .rounded_lg()
                 .border_1()
                 .border_color(rgb(palette.border_color))
@@ -349,18 +355,20 @@ impl ViewRsApp {
                     this.open_system_default_apps(cx);
                 }))
                 .child(locale.pick(
-                    "打开系统设置…",
-                    "開啟系統設定…",
-                    "System Settings…",
-                    "システム設定を開く…",
+                    "打开系统设置",
+                    "開啟系統設定",
+                    "System Settings",
+                    "システム設定を開く",
                 )),
         );
         if has_raw_group {
             footer_left = footer_left.child(
                 div()
                     .id("assoc-raw-expand-btn")
-                    .h(px(28.0))
+                    .min_h(px(30.0))
                     .px_2p5()
+                    .py_1()
+                    .flex_shrink_0()
                     .rounded_lg()
                     .cursor_pointer()
                     .hover(move |style| style.bg(rgb(palette.hover_bg)))
@@ -384,17 +392,22 @@ impl ViewRsApp {
             .child(div().h(px(1.0)).bg(rgb(palette.border_color)))
             .child(
                 div()
-                    .h(px(46.0))
+                    .min_h(px(48.0))
                     .px_3p5()
+                    .py_2()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(footer_left)
                     .child(
                         div()
                             .id("assoc-apply-btn")
-                            .h(px(28.0))
+                            .min_h(px(30.0))
                             .px_4()
+                            .py_1()
+                            .flex_shrink_0()
                             .rounded_lg()
                             .bg(rgb(palette.accent))
                             .hover(move |style| style.opacity(0.9))
@@ -528,8 +541,9 @@ impl ViewRsApp {
                     wrap = wrap.child(
                         div()
                             .id(g.id)
-                            .h(px(26.0))
+                            .min_h(px(28.0))
                             .px_2p5()
+                            .py_1()
                             .rounded_md()
                             .cursor_pointer()
                             .bg(rgb(if is_on {
@@ -889,7 +903,8 @@ impl ViewRsApp {
                                     .child(
                                         div()
                                             .id("settings-check-update-btn")
-                                            .h(px(28.0))
+                                            .min_h(px(28.0))
+                                            .py_0p5()
                                             .px_3()
                                             .rounded_md()
                                             .cursor_pointer()
@@ -984,7 +999,8 @@ impl ViewRsApp {
                                     .child(
                                         div()
                                             .id("settings-reset-btn")
-                                            .h(px(28.0))
+                                            .min_h(px(28.0))
+                                            .py_0p5()
                                             .px_3()
                                             .rounded_md()
                                             .cursor_pointer()
@@ -1043,7 +1059,8 @@ impl ViewRsApp {
                                     .child(
                                         div()
                                             .id("settings-feedback-btn")
-                                            .h(px(28.0))
+                                            .min_h(px(28.0))
+                                            .py_0p5()
                                             .px_3()
                                             .rounded_md()
                                             .cursor_pointer()
@@ -1088,7 +1105,8 @@ impl ViewRsApp {
                                     .child(
                                         div()
                                             .id("settings-star-btn")
-                                            .h(px(28.0))
+                                            .min_h(px(28.0))
+                                            .py_0p5()
                                             .px_3()
                                             .rounded_md()
                                             .cursor_pointer()
@@ -1163,7 +1181,8 @@ impl ViewRsApp {
                         .child(
                             div()
                                 .id("settings-update-web-btn")
-                                .h(px(24.0))
+                                .min_h(px(24.0))
+                                .py_0p5()
                                 .px_2()
                                 .rounded_md()
                                 .border_1()
@@ -1341,7 +1360,8 @@ impl ViewRsApp {
                 footer.child(
                     div()
                         .id("settings-update-now-btn")
-                        .h(px(30.0))
+                        .min_h(px(30.0))
+                        .py_0p5()
                         .px_4()
                         .flex_shrink_0()
                         .rounded_lg()
@@ -1384,7 +1404,8 @@ impl ViewRsApp {
         let key_cap = |text: String| {
             div()
                 .min_w(px(24.0))
-                .h(px(22.0))
+                .min_h(px(22.0))
+                .py_0p5()
                 .px_1p5()
                 .rounded_md()
                 .bg(rgb(palette.canvas_bg))

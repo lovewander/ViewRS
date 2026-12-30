@@ -51,21 +51,31 @@ struct SimpleTooltip {
 }
 
 impl Render for SimpleTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (bg, fg, border) = match self.theme {
             ThemeMode::Dark => (0x282a2c, 0xe3e3e3, 0x3c4043),
             ThemeMode::Light => (0x1f1f1f, 0xffffff, 0x1f1f1f),
         };
-        div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(6.0))
-            .bg(rgb(bg))
-            .border_1()
-            .border_color(rgb(border))
-            .text_xs()
-            .text_color(rgb(fg))
-            .child(self.text.clone())
+        let near_bottom =
+            f32::from(window.mouse_position().y) > f32::from(window.viewport_size().height) - 120.0;
+        let wrapper = if near_bottom {
+            div().pb(px(18.0))
+        } else {
+            div().pt(px(18.0))
+        };
+        // 根据指针位置自动向下（顶栏）或向上（底栏）错开 18px，避开鼠标指针与按钮本体。
+        wrapper.child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_xs()
+                .text_color(rgb(fg))
+                .child(self.text.clone()),
+        )
     }
 }
 
@@ -150,7 +160,8 @@ pub(super) fn print_segment_btn(
     div()
         .id(id)
         .flex_1()
-        .h(px(30.0))
+        .min_h(px(30.0))
+        .py_0p5()
         .px_2()
         .flex()
         .items_center()
@@ -211,7 +222,8 @@ pub(super) fn option_chip(
     div()
         .id(id)
         .flex_1()
-        .h(px(30.0))
+        .min_h(px(30.0))
+        .py_0p5()
         .px_2()
         .flex()
         .items_center()
@@ -402,7 +414,8 @@ pub(super) fn settings_switch_pill(
     let pill = div()
         .id(id)
         .w(px(36.0))
-        .h(px(20.0))
+        .min_h(px(20.0))
+        .py_0p5()
         .px(px(2.0))
         .rounded_full()
         .flex_shrink_0()
