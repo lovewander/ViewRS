@@ -358,6 +358,10 @@ impl ViewRsApp {
         );
 
         let theme = self.theme;
+        // 顶栏窄窗（< 820px）下自动隐藏 4 个在右键菜单/快捷键中均有入口的低频按钮，
+        // 为标题栏留出宽敞的窗口拖动区域（Issue #68）。
+        let compact_top_tools =
+            self.window_size.0 < 820.0 && self.settings.toolbar_position == ToolbarPosition::Top;
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut bar = div()
             .flex()
@@ -386,8 +390,10 @@ impl ViewRsApp {
                 cx.listener(|this, _, w, cx| {
                     this.open_folder_dialog(w, cx);
                 }),
-            ))
-            .child(toolbar_icon_button(
+            ));
+
+        if !compact_top_tools {
+            bar = bar.child(toolbar_icon_button(
                 "play",
                 play_icon,
                 play_tip,
@@ -397,7 +403,10 @@ impl ViewRsApp {
                 cx.listener(|this, _, w, cx| {
                     this.toggle_slideshow(w, cx);
                 }),
-            ))
+            ));
+        }
+
+        bar = bar
             .child(toolbar_divider(palette))
             .child(toolbar_icon_button(
                 "rot-ccw",
@@ -485,51 +494,56 @@ impl ViewRsApp {
                 cx.listener(|this, _, _, cx| {
                     this.open_editor_dialog(cx);
                 }),
-            ))
-            .child(toolbar_icon_button(
-                "export",
-                "icons/convert.svg",
-                export_tip,
-                theme,
-                palette,
-                self.show_export_dialog,
-                cx.listener(|this, _, _, cx| {
-                    this.open_export_dialog(false, cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "print",
-                "icons/printer.svg",
-                print_tip,
-                theme,
-                palette,
-                false,
-                cx.listener(|this, _, w, cx| {
-                    this.print_current(w, cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "trash",
-                "icons/trash-2.svg",
-                trash_tip,
-                theme,
-                palette,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.trash_current(cx);
-                }),
-            ))
-            .child(toolbar_icon_button(
-                "assoc",
-                "icons/settings.svg",
-                assoc_tip,
-                theme,
-                palette,
-                self.show_assoc_dialog,
-                cx.listener(|this, _, _, cx| {
-                    this.open_assoc_dialog(cx);
-                }),
             ));
+
+        if !compact_top_tools {
+            bar = bar
+                .child(toolbar_icon_button(
+                    "export",
+                    "icons/convert.svg",
+                    export_tip,
+                    theme,
+                    palette,
+                    self.show_export_dialog,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_export_dialog(false, cx);
+                    }),
+                ))
+                .child(toolbar_icon_button(
+                    "print",
+                    "icons/printer.svg",
+                    print_tip,
+                    theme,
+                    palette,
+                    false,
+                    cx.listener(|this, _, w, cx| {
+                        this.print_current(w, cx);
+                    }),
+                ))
+                .child(toolbar_icon_button(
+                    "trash",
+                    "icons/trash-2.svg",
+                    trash_tip,
+                    theme,
+                    palette,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.trash_current(cx);
+                    }),
+                ));
+        }
+
+        bar = bar.child(toolbar_icon_button(
+            "assoc",
+            "icons/settings.svg",
+            assoc_tip,
+            theme,
+            palette,
+            self.show_assoc_dialog,
+            cx.listener(|this, _, _, cx| {
+                this.open_assoc_dialog(cx);
+            }),
+        ));
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -751,6 +765,7 @@ impl ViewRsApp {
         #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut top_bar = div()
             .id("top-bar")
+            .window_control_area(WindowControlArea::Drag)
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 this.set_chrome_hovered(*hovered, cx);
             }))
@@ -883,12 +898,12 @@ impl ViewRsApp {
                         );
                     }
                 }
-                // 剩余空白区作为系统拖拽/双击区，与左侧共享弹性空间，绝不挤压右侧按钮区。
+                // 剩余空白区作为系统拖拽/双击区，与左侧共享弹性空间，至少保留 64px 舒适拖动区。
                 let drag = div()
                     .id("titlebar-drag-region")
                     .flex_1()
                     .h_full()
-                    .min_w(px(12.0))
+                    .min_w(px(64.0))
                     .window_control_area(WindowControlArea::Drag);
                 #[cfg(target_os = "linux")]
                 let drag = attach_titlebar_drag(drag, cx);
