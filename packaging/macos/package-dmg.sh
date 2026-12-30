@@ -183,7 +183,7 @@ codesign --force --deep --sign - "${APP_BUNDLE}"
 cp -R "${APP_BUNDLE}" "${STAGE_DIR}/"
 ln -s /Applications "${STAGE_DIR}/Applications"
 
-hdiutil create -volname "ViewRS ${TAG}" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${DMG_PATH}"
+hdiutil create -volname "ViewRS ${TAG}" -srcfolder "${STAGE_DIR}" -ov -format UDZO -imagekey zlib-level=9 "${DMG_PATH}"
 
 (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
 rm -rf "${ICONSET_DIR}" "${STAGE_DIR}"

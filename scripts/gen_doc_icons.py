@@ -50,9 +50,18 @@ ICNS_ICONSET_MAP = [
     ("icon_128x128.png",    128),
     ("icon_128x128@2x.png", 256),
     ("icon_256x256.png",    256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png",    512),
-    ("icon_512x512@2x.png", 1024),
+]
+
+# 文档图标仅需 16~256px（覆盖 Finder 列表至最大 128pt@2x 视图），
+# 避免 512/1024px 帧导致 8 个 doc-*.icns 膨胀至 ~7 MB。
+ICNS_PNG_CHUNKS: list[tuple[bytes, int]] = [
+    (b"icp4", 16),   # 16x16 (16pt@1x)
+    (b"ic11", 32),   # 32x32 (16pt@2x)
+    (b"icp5", 32),   # 32x32 (32pt@1x)
+    (b"ic12", 64),   # 64x64 (32pt@2x)
+    (b"ic07", 128),  # 128x128 (128pt@1x)
+    (b"ic08", 256),  # 256x256 (256pt@1x)
+    (b"ic13", 256),  # 256x256 (128pt@2x)
 ]
 
 # ---------- Visual tuning ----------
@@ -187,16 +196,29 @@ def write_icns(frames: dict[int, Image.Image], out_icns: Path, tmp_dir: Path, sl
         iconset_dir = tmp_dir / f"doc-{slug}.iconset"
         iconset_dir.mkdir(parents=True, exist_ok=True)
         for filename, size in ICNS_ICONSET_MAP:
-            frames[size].save(iconset_dir / filename, format="PNG")
+            frames[size].convert("RGBA").save(
+                iconset_dir / filename, format="PNG", optimize=True, compress_level=9
+            )
         subprocess.run([iconutil, "-c", "icns", str(iconset_dir), "-o", str(out_icns)], check=True)
         return
 
-    icns_sizes = [16, 32, 64, 128, 256, 512, 1024]
-    frames[1024].save(
-        out_icns,
-        format="ICNS",
-        append_images=[frames[s] for s in icns_sizes if s != 1024],
+    # 无 iconutil（Windows/Linux）时直接写出标准 Apple ICNS（TOC + Color Type 6 RGBA PNG），
+    # 既完整包含 16px icp4，又开启最高无损 PNG 压缩。
+    png_cache: dict[int, bytes] = {}
+    chunks: list[tuple[bytes, bytes]] = []
+    for tag, size in ICNS_PNG_CHUNKS:
+        if size not in png_cache:
+            buf = io.BytesIO()
+            frames[size].convert("RGBA").save(buf, format="PNG", optimize=True, compress_level=9)
+            png_cache[size] = buf.getvalue()
+        chunks.append((tag, png_cache[size]))
+
+    toc_body = b"".join(struct.pack(">4sI", tag, len(payload) + 8) for tag, payload in chunks)
+    toc_chunk = struct.pack(">4sI", b"TOC ", len(toc_body) + 8) + toc_body
+    body = toc_chunk + b"".join(
+        struct.pack(">4sI", tag, len(payload) + 8) + payload for tag, payload in chunks
     )
+    out_icns.write_bytes(struct.pack(">4sI", b"icns", len(body) + 8) + body)
 
 
 def write_windows_rc(out_rc: Path) -> None:
@@ -246,6 +268,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate ViewRS dual-layer document icons.")
     parser.add_argument("--logo", type=Path, default=DEFAULT_LOGO, help="Path to source icon.png")
     parser.add_argument("--font", type=str, default=None, help="Path to a bold/extrabold .ttf/.otf font")
+    parser.add_argument("--macos-only", action="store_true", help="Only regenerate macOS doc-*.icns files")
     args = parser.parse_args()
 
     if not args.logo.exists():
@@ -255,15 +278,17 @@ def main() -> None:
     print(f"Source logo: {args.logo}")
     print(f"Using font:  {font_path}")
 
-    WIN_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if not args.macos_only:
+        WIN_OUT_DIR.mkdir(parents=True, exist_ok=True)
     MAC_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     base_logo = Image.open(args.logo).convert("RGBA").resize(
         (CANVAS_SIZE, CANVAS_SIZE), Image.Resampling.LANCZOS
     )
 
-    app_frames = {s: resize_frame(base_logo, s) for s in ICO_SIZES}
-    write_png_ico(app_frames, WIN_OUT_DIR / "app.ico")
+    if not args.macos_only:
+        app_frames = {s: resize_frame(base_logo, s) for s in ICO_SIZES}
+        write_png_ico(app_frames, WIN_OUT_DIR / "app.ico")
 
     all_needed_sizes = sorted(set(ICO_SIZES) | {s for _, s in ICNS_ICONSET_MAP})
     preview_records: list[tuple[FormatSpec, dict[int, Image.Image]]] = []
@@ -282,16 +307,19 @@ def main() -> None:
             ico_path = WIN_OUT_DIR / f"doc-{spec.slug}.ico"
             icns_path = MAC_OUT_DIR / f"doc-{spec.slug}.icns"
 
-            write_png_ico({s: frames[s] for s in ICO_SIZES}, ico_path)
+            if not args.macos_only:
+                write_png_ico({s: frames[s] for s in ICO_SIZES}, ico_path)
             write_icns(frames, icns_path, tmp_dir, spec.slug)
             preview_records.append((spec, frames))
-            print(f"  [OK] {spec.full_text:<4} (small: {spec.short_char}) -> {ico_path.name} (ID {spec.win_id})")
+            print(f"  [OK] {spec.full_text:<4} (small: {spec.short_char}) -> {icns_path.name} ({icns_path.stat().st_size // 1024} KB)")
 
-    rc_path = WIN_OUT_DIR / "app_icons.rc"
-    write_windows_rc(rc_path)
-    write_preview_sheet(preview_records, PREVIEW_OUT)
-
-    print(f"\nDone! Preview saved to: {PREVIEW_OUT}")
+    if not args.macos_only:
+        rc_path = WIN_OUT_DIR / "app_icons.rc"
+        write_windows_rc(rc_path)
+        write_preview_sheet(preview_records, PREVIEW_OUT)
+        print(f"\nDone! Preview saved to: {PREVIEW_OUT}")
+    else:
+        print("\nDone! Regenerated macOS doc-*.icns only.")
 
 
 if __name__ == "__main__":
