@@ -700,6 +700,10 @@ pub fn download_and_verify_update(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
         info.tag_name, sha_asset.name
     );
+    let cf_sha_fallback = format!(
+        "{CF_MIRROR_BASE}/releases/{}/{}",
+        info.tag_name, sha_asset.name
+    );
     let github_installer_url = format!(
         "https://github.com/{GITHUB_REPO}/releases/download/{}/{}",
         info.tag_name, installer.name
@@ -709,10 +713,22 @@ pub fn download_and_verify_update(
         info.tag_name, installer.name
     );
 
-    // 校验文件必须直接取自 GitHub Releases，避免第三方镜像同时伪造安装包与 `.sha256`。
-    let sha_text = curl_get_text(&github_sha_url)?;
-    let expected_hash =
-        parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?;
+    // 优先直接从 GitHub Releases 获取 `.sha256`（零 CF 流量且可跨源核验）；
+    // 当 GitHub 不可达/超时（例如国内网络环境）时，回退至自有 Cloudflare 边缘缓存镜像，
+    // 仍严格受 HTTPS 主机白名单与 `--proto =https --proto-redir =https` 约束。
+    let expected_hash = match curl_get_text(&github_sha_url)
+        .ok()
+        .and_then(|text| parse_sha256_text(&text))
+    {
+        Some(hash) => hash,
+        None => {
+            if !is_trusted_update_url(&cf_sha_fallback) {
+                return Err("仅允许从受信任的 HTTPS 地址下载更新".to_owned());
+            }
+            let sha_text = curl_get_text(&cf_sha_fallback)?;
+            parse_sha256_text(&sha_text).ok_or_else(|| "SHA-256 校验文件格式无效".to_owned())?
+        }
+    };
 
     let mut download_url = if is_trusted_update_url(&github_installer_url) {
         github_installer_url.as_str()
