@@ -6,8 +6,8 @@ use std::sync::Arc;
 use arboard::{Clipboard, ImageData};
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, img, px, rgb,
-    svg,
+    MouseMoveEvent, ParentElement, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+    Window, div, img, px, rgb, svg,
 };
 
 use super::ViewRsApp;
@@ -16,6 +16,61 @@ use super::widgets::{editor_stepper_row, option_chip};
 use crate::decoder::Rotation;
 use crate::editor::{self, CropAspect, CropRect, EditAdjustments, ExportFormat, ExportSettings};
 use crate::i18n::Locale;
+
+/// 编辑器预览图最长边上限（提高至 2048px，支持放大 4×–8× 精准裁剪时仍保持清晰）。
+const EDITOR_PREVIEW_MAX_EDGE: u32 = 2048;
+/// 裁剪预览区缩放倍率范围（1.0 = 完整适应预览框，最高 8.0×）。
+const EDITOR_MIN_ZOOM: f32 = 1.0;
+const EDITOR_MAX_ZOOM: f32 = 8.0;
+
+fn clamp_editor_pan(
+    pan_x: f32,
+    pan_y: f32,
+    draw_w: f32,
+    draw_h: f32,
+    box_w: f32,
+    box_h: f32,
+) -> (f32, f32) {
+    let max_x = ((draw_w - box_w) * 0.5).max(0.0);
+    let max_y = ((draw_h - box_h) * 0.5).max(0.0);
+    (pan_x.clamp(-max_x, max_x), pan_y.clamp(-max_y, max_y))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zoom_editor_at(
+    old_zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    target_zoom: f32,
+    cursor_x: f32,
+    cursor_y: f32,
+    box_left: f32,
+    box_top: f32,
+    box_w: f32,
+    box_h: f32,
+    base_w: f32,
+    base_h: f32,
+) -> (f32, f32, f32) {
+    let old_z = old_zoom.clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
+    let new_z = target_zoom.clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
+    if (new_z - EDITOR_MIN_ZOOM).abs() < 1e-4 {
+        return (EDITOR_MIN_ZOOM, 0.0, 0.0);
+    }
+    let ratio = new_z / old_z;
+    let cx = cursor_x - (box_left + box_w * 0.5);
+    let cy = cursor_y - (box_top + box_h * 0.5);
+    let next_pan_x = cx - (cx - pan_x) * ratio;
+    let next_pan_y = cy - (cy - pan_y) * ratio;
+    let (clamped_x, clamped_y) = clamp_editor_pan(
+        next_pan_x,
+        next_pan_y,
+        base_w * new_z,
+        base_h * new_z,
+        box_w,
+        box_h,
+    );
+    (new_z, clamped_x, clamped_y)
+}
 
 impl ViewRsApp {
     pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
@@ -39,10 +94,13 @@ impl ViewRsApp {
         self.editor_preview = Some(editor::build_editor_preview(
             &base_rgba,
             &self.editor_edits,
-            900,
+            EDITOR_PREVIEW_MAX_EDGE,
         ));
         self.editor_base_rgba = Some(base_rgba);
         self.editor_crop_drag = None;
+        self.editor_zoom = EDITOR_MIN_ZOOM;
+        self.editor_pan_x = 0.0;
+        self.editor_pan_y = 0.0;
         self.editor_saving = false;
         self.show_editor_dialog = true;
         cx.notify();
@@ -54,6 +112,9 @@ impl ViewRsApp {
         }
         self.show_editor_dialog = false;
         self.editor_crop_drag = None;
+        self.editor_zoom = EDITOR_MIN_ZOOM;
+        self.editor_pan_x = 0.0;
+        self.editor_pan_y = 0.0;
         if let Some(old) = self.editor_preview.take() {
             cx.drop_image(old, None);
         }
@@ -63,7 +124,8 @@ impl ViewRsApp {
 
     fn refresh_editor_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(ref base) = self.editor_base_rgba {
-            let next = editor::build_editor_preview(base, &self.editor_edits, 900);
+            let next =
+                editor::build_editor_preview(base, &self.editor_edits, EDITOR_PREVIEW_MAX_EDGE);
             if let Some(old) = self.editor_preview.replace(next) {
                 cx.drop_image(old, None);
             }
@@ -81,6 +143,9 @@ impl ViewRsApp {
         };
         self.editor_edits.crop = CropRect::full();
         self.editor_edits.crop_aspect = CropAspect::Free;
+        self.editor_zoom = EDITOR_MIN_ZOOM;
+        self.editor_pan_x = 0.0;
+        self.editor_pan_y = 0.0;
         self.editor_base_rgba = Some(Arc::new(rotated));
         self.refresh_editor_preview(cx);
     }
@@ -245,18 +310,34 @@ impl ViewRsApp {
         let vp = window.viewport_size();
         let vw = f32::from(vp.width);
         let vh = f32::from(vp.height);
-        let dialog_w = 880.0_f32;
-        let dialog_h = 540.0_f32;
+        let dialog_w = (vw - 48.0).min(1120.0).max(560.0_f32.min(vw));
+        let dialog_h = (vh - 48.0).min(700.0).max(460.0_f32.min(vh));
         let left_w = 288.0_f32;
-        let right_w = dialog_w - left_w - 1.0;
-        let right_h = 428.0_f32;
-        let max_box_w = 480.0_f32;
-        let max_box_h = 340.0_f32;
-        let scale = (max_box_w / img_w.max(1) as f32).min(max_box_h / img_h.max(1) as f32);
-        let draw_w = (img_w.max(1) as f32 * scale).max(16.0);
-        let draw_h = (img_h.max(1) as f32 * scale).max(16.0);
-        let stage_left = (vw - dialog_w) * 0.5 + left_w + 1.0 + (right_w - draw_w) * 0.5;
-        let stage_top = (vh - dialog_h) * 0.5 + 52.0 + (right_h - 36.0 - draw_h) * 0.5;
+        let right_w = (dialog_w - left_w - 1.0).max(240.0);
+        let right_h = (dialog_h - 52.0 - 60.0).max(260.0);
+        let stage_box_w = (right_w - 32.0).max(180.0);
+        let stage_box_h = (right_h - 60.0).max(180.0);
+        let fit_scale = (stage_box_w / img_w.max(1) as f32).min(stage_box_h / img_h.max(1) as f32);
+        let base_w = (img_w.max(1) as f32 * fit_scale).max(16.0);
+        let base_h = (img_h.max(1) as f32 * fit_scale).max(16.0);
+        let zoom = self.editor_zoom.clamp(EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM);
+        let draw_w = base_w * zoom;
+        let draw_h = base_h * zoom;
+        let (pan_x, pan_y) = clamp_editor_pan(
+            self.editor_pan_x,
+            self.editor_pan_y,
+            draw_w,
+            draw_h,
+            stage_box_w,
+            stage_box_h,
+        );
+        let stage_box_left = (vw - dialog_w) * 0.5 + left_w + 1.0 + (right_w - stage_box_w) * 0.5;
+        let stage_box_top = (vh - dialog_h) * 0.5 + 52.0 + 16.0;
+        let img_rel_x = (stage_box_w - draw_w) * 0.5 + pan_x;
+        let img_rel_y = (stage_box_h - draw_h) * 0.5 + pan_y;
+        let stage_left = stage_box_left + img_rel_x;
+        let stage_top = stage_box_top + img_rel_y;
+        let zoom_pct = (zoom * 100.0).round() as u32;
 
         let crop = edits.crop.clamped();
         let cx_px = crop.x * draw_w;
@@ -515,92 +596,13 @@ impl ViewRsApp {
                     .child(locale.pick("全部重置", "全部重設", "Reset All", "すべてリセット")),
             );
 
-        let crop_stage = div()
-            .id("editor-crop-stage")
-            .relative()
+        let crop_image_layer = div()
+            .id("editor-crop-image-layer")
+            .absolute()
+            .left(px(img_rel_x))
+            .top(px(img_rel_y))
             .w(px(draw_w))
             .h(px(draw_h))
-            .bg(rgb(stage_bg))
-            .cursor_crosshair()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
-                    let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
-                    let cur = this.editor_edits.crop.clamped();
-                    let inside = !cur.is_full()
-                        && nx >= cur.x
-                        && nx <= cur.x + cur.w
-                        && ny >= cur.y
-                        && ny <= cur.y + cur.h;
-                    this.editor_crop_drag = Some(if inside {
-                        CropDragMode::Move {
-                            start_x: nx,
-                            start_y: ny,
-                            orig: cur,
-                        }
-                    } else {
-                        CropDragMode::Draw {
-                            start_x: nx,
-                            start_y: ny,
-                        }
-                    });
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let Some(mode) = this.editor_crop_drag else {
-                    return;
-                };
-                let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
-                let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
-                match mode {
-                    CropDragMode::Move {
-                        start_x,
-                        start_y,
-                        orig,
-                    } => {
-                        this.editor_edits.crop = CropRect {
-                            x: orig.x + (nx - start_x),
-                            y: orig.y + (ny - start_y),
-                            w: orig.w,
-                            h: orig.h,
-                        }
-                        .clamped();
-                    }
-                    CropDragMode::Draw { start_x, start_y } => {
-                        let mut dx = (nx - start_x).abs().max(0.04);
-                        let mut dy = (ny - start_y).abs().max(0.04);
-                        if let Some(target_ratio) = this.editor_edits.crop_aspect.ratio() {
-                            let norm_ratio = target_ratio * (draw_h / draw_w);
-                            dy = dx / norm_ratio;
-                            if start_y + dy > 1.0 && ny >= start_y {
-                                dy = (1.0 - start_y).max(0.04);
-                                dx = dy * norm_ratio;
-                            } else if start_y - dy < 0.0 && ny < start_y {
-                                dy = start_y.max(0.04);
-                                dx = dy * norm_ratio;
-                            }
-                        }
-                        let x = if nx >= start_x { start_x } else { start_x - dx };
-                        let y = if ny >= start_y { start_y } else { start_y - dy };
-                        this.editor_edits.crop = CropRect { x, y, w: dx, h: dy }.clamped();
-                    }
-                }
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.editor_crop_drag = None;
-                }),
-            )
             .child(img(Arc::clone(preview)).size_full())
             .child(
                 div()
@@ -649,19 +651,333 @@ impl ViewRsApp {
                     .border_color(rgb(palette.accent)),
             );
 
+        let crop_stage = div()
+            .id("editor-crop-stage")
+            .relative()
+            .w(px(stage_box_w))
+            .h(px(stage_box_h))
+            .rounded_lg()
+            .overflow_hidden()
+            .bg(rgb(stage_bg))
+            .cursor_crosshair()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => p.y,
+                    ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+                };
+                if dy.abs() < 1e-4 {
+                    return;
+                }
+                let factor = if dy > 0.0 { 1.18 } else { 1.0 / 1.18 };
+                let (nz, npx, npy) = zoom_editor_at(
+                    this.editor_zoom,
+                    this.editor_pan_x,
+                    this.editor_pan_y,
+                    this.editor_zoom * factor,
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                    stage_box_left,
+                    stage_box_top,
+                    stage_box_w,
+                    stage_box_h,
+                    base_w,
+                    base_h,
+                );
+                this.editor_zoom = nz;
+                this.editor_pan_x = npx;
+                this.editor_pan_y = npy;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                    let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                    let cur = this.editor_edits.crop.clamped();
+                    let inside = !cur.is_full()
+                        && nx >= cur.x
+                        && nx <= cur.x + cur.w
+                        && ny >= cur.y
+                        && ny <= cur.y + cur.h;
+                    this.editor_crop_drag = Some(if inside {
+                        CropDragMode::Move {
+                            start_x: nx,
+                            start_y: ny,
+                            orig: cur,
+                        }
+                    } else {
+                        CropDragMode::Draw {
+                            start_x: nx,
+                            start_y: ny,
+                        }
+                    });
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.editor_zoom > EDITOR_MIN_ZOOM + 1e-4 {
+                        this.editor_crop_drag = Some(CropDragMode::Pan {
+                            start_x: f32::from(ev.position.x),
+                            start_y: f32::from(ev.position.y),
+                            orig_pan_x: pan_x,
+                            orig_pan_y: pan_y,
+                        });
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.editor_zoom > EDITOR_MIN_ZOOM + 1e-4 {
+                        this.editor_crop_drag = Some(CropDragMode::Pan {
+                            start_x: f32::from(ev.position.x),
+                            start_y: f32::from(ev.position.y),
+                            orig_pan_x: pan_x,
+                            orig_pan_y: pan_y,
+                        });
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let Some(mode) = this.editor_crop_drag else {
+                    return;
+                };
+                match mode {
+                    CropDragMode::Pan {
+                        start_x,
+                        start_y,
+                        orig_pan_x,
+                        orig_pan_y,
+                    } => {
+                        let dx = f32::from(ev.position.x) - start_x;
+                        let dy = f32::from(ev.position.y) - start_y;
+                        let (npx, npy) = clamp_editor_pan(
+                            orig_pan_x + dx,
+                            orig_pan_y + dy,
+                            draw_w,
+                            draw_h,
+                            stage_box_w,
+                            stage_box_h,
+                        );
+                        this.editor_pan_x = npx;
+                        this.editor_pan_y = npy;
+                    }
+                    CropDragMode::Move {
+                        start_x,
+                        start_y,
+                        orig,
+                    } => {
+                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                        this.editor_edits.crop = CropRect {
+                            x: orig.x + (nx - start_x),
+                            y: orig.y + (ny - start_y),
+                            w: orig.w,
+                            h: orig.h,
+                        }
+                        .clamped();
+                    }
+                    CropDragMode::Draw { start_x, start_y } => {
+                        let nx = ((f32::from(ev.position.x) - stage_left) / draw_w).clamp(0.0, 1.0);
+                        let ny = ((f32::from(ev.position.y) - stage_top) / draw_h).clamp(0.0, 1.0);
+                        let min_span = (0.04 / zoom).max(0.008);
+                        let mut dx = (nx - start_x).abs().max(min_span);
+                        let mut dy = (ny - start_y).abs().max(min_span);
+                        if let Some(target_ratio) = this.editor_edits.crop_aspect.ratio() {
+                            let norm_ratio = target_ratio * (draw_h / draw_w);
+                            dy = dx / norm_ratio;
+                            if start_y + dy > 1.0 && ny >= start_y {
+                                dy = (1.0 - start_y).max(min_span);
+                                dx = dy * norm_ratio;
+                            } else if start_y - dy < 0.0 && ny < start_y {
+                                dy = start_y.max(min_span);
+                                dx = dy * norm_ratio;
+                            }
+                        }
+                        let x = if nx >= start_x { start_x } else { start_x - dx };
+                        let y = if ny >= start_y { start_y } else { start_y - dy };
+                        this.editor_edits.crop = CropRect { x, y, w: dx, h: dy }.clamped();
+                    }
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| {
+                    this.editor_crop_drag = None;
+                }),
+            )
+            .child(crop_image_layer);
+
+        let zoom_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id("ed-zoom-out")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let (nz, npx, npy) = zoom_editor_at(
+                            this.editor_zoom,
+                            this.editor_pan_x,
+                            this.editor_pan_y,
+                            this.editor_zoom / 1.25,
+                            stage_box_left + stage_box_w * 0.5,
+                            stage_box_top + stage_box_h * 0.5,
+                            stage_box_left,
+                            stage_box_top,
+                            stage_box_w,
+                            stage_box_h,
+                            base_w,
+                            base_h,
+                        );
+                        this.editor_zoom = nz;
+                        this.editor_pan_x = npx;
+                        this.editor_pan_y = npy;
+                        cx.notify();
+                    }))
+                    .child("−"),
+            )
+            .child(
+                div()
+                    .id("ed-zoom-reset")
+                    .h(px(24.0))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .text_color(if zoom > EDITOR_MIN_ZOOM + 1e-4 {
+                        rgb(palette.accent)
+                    } else {
+                        rgb(palette.text_muted)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.editor_zoom = EDITOR_MIN_ZOOM;
+                        this.editor_pan_x = 0.0;
+                        this.editor_pan_y = 0.0;
+                        cx.notify();
+                    }))
+                    .child(format!("{zoom_pct}%")),
+            )
+            .child(
+                div()
+                    .id("ed-zoom-in")
+                    .w(px(24.0))
+                    .h(px(24.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(palette.border_color))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.hover_bg)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let (nz, npx, npy) = zoom_editor_at(
+                            this.editor_zoom,
+                            this.editor_pan_x,
+                            this.editor_pan_y,
+                            this.editor_zoom * 1.25,
+                            stage_box_left + stage_box_w * 0.5,
+                            stage_box_top + stage_box_h * 0.5,
+                            stage_box_left,
+                            stage_box_top,
+                            stage_box_w,
+                            stage_box_h,
+                            base_w,
+                            base_h,
+                        );
+                        this.editor_zoom = nz;
+                        this.editor_pan_x = npx;
+                        this.editor_pan_y = npy;
+                        cx.notify();
+                    }))
+                    .child("+"),
+            );
+
+        let pan_hint = if zoom > EDITOR_MIN_ZOOM + 1e-4 {
+            locale.pick(
+                " · 右键拖动平移",
+                " · 右鍵拖曳平移",
+                " · Right-drag to pan",
+                " · 右ドラッグで移動",
+            )
+        } else {
+            ""
+        };
+
         let right = div()
             .w(px(right_w))
             .h(px(right_h))
+            .pt(px(16.0))
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .gap_3()
+            .gap(px(10.0))
             .child(crop_stage)
-            .child(div().text_color(rgb(palette.text_muted)).child(format!(
-                "{out_cw} × {out_ch} px · {}",
-                edits.crop_aspect.label(locale)
-            )));
+            .child(
+                div()
+                    .w(px(stage_box_w))
+                    .h(px(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_color(rgb(palette.text_muted)).child(format!(
+                        "{out_cw} × {out_ch} px · {}{pan_hint}",
+                        edits.crop_aspect.label(locale)
+                    )))
+                    .child(zoom_bar),
+            );
 
         let card = div()
             .id("editor-dialog-card")
@@ -827,5 +1143,40 @@ impl ViewRsApp {
                 cx.listener(|this, _, _, cx| this.close_editor_dialog(cx)),
             )
             .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_pan_clamps_to_zero_when_fitting_and_bounds_when_zoomed() {
+        assert_eq!(
+            clamp_editor_pan(50.0, -30.0, 400.0, 300.0, 600.0, 400.0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            clamp_editor_pan(500.0, -500.0, 1200.0, 800.0, 600.0, 400.0),
+            (300.0, -200.0)
+        );
+    }
+
+    #[test]
+    fn editor_zoom_anchors_cursor_and_resets_pan_at_min_zoom() {
+        // 600x400 舞台，图片初始 600x400，鼠标位于舞台中心右侧 +100px
+        let (z, px_off, py_off) = zoom_editor_at(
+            1.0, 0.0, 0.0, 2.0, 400.0, 200.0, 0.0, 0.0, 600.0, 400.0, 600.0, 400.0,
+        );
+        assert!((z - 2.0).abs() < 1e-4);
+        assert!((px_off - (-100.0)).abs() < 1e-3);
+        assert!(py_off.abs() < 1e-3);
+
+        // 缩回 1.0 时平移归零
+        let (z_back, px_back, py_back) = zoom_editor_at(
+            z, px_off, py_off, 0.8, 400.0, 200.0, 0.0, 0.0, 600.0, 400.0, 600.0, 400.0,
+        );
+        assert!((z_back - 1.0).abs() < 1e-4);
+        assert_eq!((px_back, py_back), (0.0, 0.0));
     }
 }
