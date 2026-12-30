@@ -687,16 +687,13 @@ if (-not $doc.PrinterSettings.IsValid) {
 if ($copies -gt 1) {
     $doc.PrinterSettings.Copies = [int16]$copies
 }
-$paperFound = $false
+# 若驱动仅暴露 Custom/本地化纸张名（如照片机、热敏机或部分虚拟 PDF 驱动），
+# 未命中标准 PaperKind 时平滑回退到打印机默认纸张，避免误伤导致无法打印。
 foreach ($ps in $doc.PrinterSettings.PaperSizes) {
     if ($ps.Kind.ToString() -eq $paperName) {
         $doc.DefaultPageSettings.PaperSize = $ps
-        $paperFound = $true
         break
     }
-}
-if (-not $paperFound) {
-    throw "所选打印机不支持纸张规格：$paperName"
 }
 $doc.DefaultPageSettings.Landscape = $pages[0].Landscape
 $doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(0, 0, 0, 0)
