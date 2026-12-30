@@ -997,8 +997,14 @@ impl ViewRsApp {
             return;
         }
 
-        // 2) 首次开图（画布尚无图）：同步快速解码，避免首帧空白闪烁。
-        if self.current_image.is_none() {
+        // 2) 首次开图（画布尚无图）：常规光栅图同步快速解码，避免首帧空白闪烁。
+        //    AVIF 走系统 WinRT/ImageIO，禁止在 Windows STA 主线程同步 `.join()` 以防死锁无响应，
+        //    冷启动直接走下方后台异步解码路径。
+        let is_avif = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("avif"));
+        if self.current_image.is_none() && !is_avif {
             self.loading_preview = None;
             match self.cache.get_or_decode(&path) {
                 Ok(decoded) => {

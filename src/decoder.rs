@@ -1704,6 +1704,19 @@ fn decode_avif_windows_wic(
     path: &Path,
     proxy_max_edge: Option<u32>,
 ) -> Result<DecodedImage, String> {
+    // WinRT `IAsyncOperation::join()` 若在 Windows STA（UI 主线程）调用，会阻塞消息泵导致死锁未响应。
+    // 将整个 WinRT 解码放到独立工作线程执行，确保无论同步或异步调用方都不会卡死 UI 线程。
+    let path_owned = path.to_path_buf();
+    std::thread::spawn(move || decode_avif_windows_wic_inner(&path_owned, proxy_max_edge))
+        .join()
+        .map_err(|_| "AVIF 解码线程异常退出".to_owned())?
+}
+
+#[cfg(target_os = "windows")]
+fn decode_avif_windows_wic_inner(
+    path: &Path,
+    proxy_max_edge: Option<u32>,
+) -> Result<DecodedImage, String> {
     use windows::Graphics::Imaging::{
         BitmapAlphaMode, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat,
         BitmapTransform, ColorManagementMode, ExifOrientationMode,
