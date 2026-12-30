@@ -160,68 +160,116 @@ impl ViewRsApp {
     }
 
     fn copy_export_preview_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        let base_rgba = if self.export_from_editor {
-            self.editor_base_rgba
-                .as_ref()
-                .map(|b| editor::apply_edits(b, &self.editor_edits, true))
-        } else if self
+        if self.export_submitting {
+            return;
+        }
+        let from_editor = self.export_from_editor;
+        let editor_base = if from_editor {
+            self.editor_base_rgba.clone()
+        } else {
+            None
+        };
+        let editor_edits = self.editor_edits;
+        let preview_image = self
             .export_preview_image
             .as_ref()
-            .is_some_and(|i| !i.is_proxy)
-        {
-            self.export_preview_image
-                .as_ref()
-                .map(|img| img.to_rgba_image())
-        } else {
-            self.load_current_full_image()
-                .map(|img| img.to_rgba_image())
-        };
-        let Some(rgba) = base_rgba else {
+            .filter(|i| !i.is_proxy)
+            .cloned();
+        let current_image = self.current_image.clone();
+        let current_path = self.files.get(self.current_index).cloned();
+        let rotation_turns = self.rotation_turns;
+        let resize = self.export_settings.resize;
+
+        if from_editor && editor_base.is_none() {
             return;
-        };
-        let (tw, th) = self
-            .export_settings
-            .resize
-            .target_dimensions(rgba.width(), rgba.height());
-        let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
-            image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3)
-        } else {
-            rgba
-        };
-        let img_data = ImageData {
-            width: final_rgba.width() as usize,
-            height: final_rgba.height() as usize,
-            bytes: Cow::Borrowed(final_rgba.as_raw()),
-        };
-        let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => {
-                self.show_export_dialog = false;
-                self.export_from_editor = false;
-                self.export_show_picker = false;
-                self.export_preview_image = None;
-                self.show_toast(
-                    locale.pick(
-                        "已复制图片",
-                        "已複製圖片",
-                        "Image copied",
-                        "画像をコピーしました",
-                    ),
-                    false,
-                    cx,
-                );
-                cx.notify();
-            }
-            Err(err) => {
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                };
-                self.show_toast(msg, true, cx);
-            }
         }
+        if !from_editor && preview_image.is_none() && current_image.is_none() {
+            return;
+        }
+
+        self.export_submitting = true;
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let base_rgba = if from_editor {
+                editor_base.map(|b| editor::apply_edits(&b, &editor_edits, true))
+            } else if let Some(img) = preview_image {
+                Some(img.to_rgba_image())
+            } else if let Some(img) = current_image {
+                Self::resolve_full_image_rgba(img, current_path, rotation_turns)
+            } else {
+                None
+            };
+            let Some(rgba) = base_rgba else {
+                return Ok(false);
+            };
+            let (tw, th) = resize.target_dimensions(rgba.width(), rgba.height());
+            let final_rgba = if (tw, th) != (rgba.width(), rgba.height()) {
+                image::imageops::resize(&rgba, tw, th, image::imageops::FilterType::Lanczos3)
+            } else {
+                rgba
+            };
+            let img_data = ImageData {
+                width: final_rgba.width() as usize,
+                height: final_rgba.height() as usize,
+                bytes: Cow::Borrowed(final_rgba.as_raw()),
+            };
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map(|()| true)
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.export_submitting = false;
+                let locale = app.locale();
+                match result {
+                    Ok(true) => {
+                        app.show_export_dialog = false;
+                        app.export_from_editor = false;
+                        app.export_show_picker = false;
+                        app.export_preview_image = None;
+                        app.show_toast(
+                            locale.pick(
+                                "已复制图片",
+                                "已複製圖片",
+                                "Image copied",
+                                "画像をコピーしました",
+                            ),
+                            false,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                    Ok(false) => {
+                        app.show_toast(
+                            locale.pick(
+                                "无法读取完整图片进行复制",
+                                "無法讀取完整圖片以供複製",
+                                "Unable to load full image for clipboard",
+                                "コピー用のフル解像度画像を読み込めませんでした",
+                            ),
+                            true,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        let msg = match locale {
+                            Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                            Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                            Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                            Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                        };
+                        app.show_toast(msg, true, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn submit_export_job(&mut self, force_source_dir: bool, cx: &mut Context<Self>) {
@@ -233,42 +281,85 @@ impl ViewRsApp {
             settings.output_dir = None;
         }
         let from_editor = self.export_from_editor;
-        let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = if from_editor {
+        enum ExportSourceItem {
+            Editor {
+                path: PathBuf,
+                base: Arc<image::RgbaImage>,
+                edits: editor::EditAdjustments,
+            },
+            RotatedCurrent {
+                path: PathBuf,
+                image: Arc<DecodedImage>,
+                rotation_turns: u8,
+            },
+            PathOnly(PathBuf),
+        }
+
+        let source_items: Vec<ExportSourceItem> = if from_editor {
             let Some(path) = self.files.get(self.current_index).cloned() else {
                 return;
             };
-            let Some(base) = self.editor_base_rgba.as_ref() else {
+            let Some(base) = self.editor_base_rgba.clone() else {
                 return;
             };
-            let edited = editor::apply_edits(base, &self.editor_edits, true);
-            vec![(path, Some(edited))]
+            vec![ExportSourceItem::Editor {
+                path,
+                base,
+                edits: self.editor_edits,
+            }]
         } else {
             let selected = self.selected_export_indices();
             selected
                 .into_iter()
                 .filter_map(|idx| {
                     let path = self.files.get(idx)?.clone();
-                    let pre = if idx == self.current_index && !self.rotation_turns.is_multiple_of(4)
+                    if idx == self.current_index
+                        && !self.rotation_turns.is_multiple_of(4)
+                        && let Some(image) = self.current_image.clone()
                     {
-                        self.load_current_full_image()
-                            .map(|img| img.to_rgba_image())
+                        Some(ExportSourceItem::RotatedCurrent {
+                            path,
+                            image,
+                            rotation_turns: self.rotation_turns,
+                        })
                     } else {
-                        None
-                    };
-                    Some((path, pre))
+                        Some(ExportSourceItem::PathOnly(path))
+                    }
                 })
                 .collect()
         };
 
-        if targets.is_empty() {
+        if source_items.is_empty() {
             return;
         }
         self.export_submitting = true;
         cx.notify();
 
-        let task = cx
-            .background_executor()
-            .spawn(async move { editor::batch_export(&targets, &settings, from_editor) });
+        let task = cx.background_executor().spawn(async move {
+            let targets: Vec<(PathBuf, Option<image::RgbaImage>)> = source_items
+                .into_iter()
+                .map(|item| match item {
+                    ExportSourceItem::Editor { path, base, edits } => {
+                        let edited = editor::apply_edits(&base, &edits, true);
+                        (path, Some(edited))
+                    }
+                    ExportSourceItem::RotatedCurrent {
+                        path,
+                        image,
+                        rotation_turns,
+                    } => {
+                        let rgba = Self::resolve_full_image_rgba(
+                            image,
+                            Some(path.clone()),
+                            rotation_turns,
+                        );
+                        (path, rgba)
+                    }
+                    ExportSourceItem::PathOnly(path) => (path, None),
+                })
+                .collect();
+            editor::batch_export(&targets, &settings, from_editor)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {

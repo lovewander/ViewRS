@@ -182,6 +182,9 @@ pub struct ViewRsApp {
     editor_pan_x: f32,
     editor_pan_y: f32,
     editor_saving: bool,
+    editor_loading: bool,
+    editor_open_gen: u64,
+    clipboard_copying: bool,
     show_assoc_dialog: bool,
     show_sort_dropdown: bool,
     assoc_loading: bool,
@@ -373,6 +376,9 @@ impl ViewRsApp {
             editor_pan_x: 0.0,
             editor_pan_y: 0.0,
             editor_saving: false,
+            editor_loading: false,
+            editor_open_gen: 0,
+            clipboard_copying: false,
             show_assoc_dialog: false,
             show_sort_dropdown: false,
             assoc_loading: false,
@@ -1717,55 +1723,91 @@ impl ViewRsApp {
         cx.notify();
     }
 
-    fn load_current_full_image(&self) -> Option<Arc<DecodedImage>> {
-        let image = self.current_image.as_ref()?;
+    /// 在后台线程解析完整 RGBA 图像（若当前是显示代理，则重新完整解码并应用旋转）。
+    pub(super) fn resolve_full_image_rgba(
+        image: Arc<DecodedImage>,
+        path: Option<PathBuf>,
+        rotation_turns: u8,
+    ) -> Option<image::RgbaImage> {
         if !image.is_proxy {
-            return Some(Arc::clone(image));
+            return Some(image.to_rgba_image());
         }
-        let path = self.files.get(self.current_index)?;
-        let mut full = decoder::decode_file_full(path).ok()?;
-        let turns = self.rotation_turns % 4;
+        let path = path?;
+        let mut full = decoder::decode_file_full(&path).ok()?;
+        let turns = rotation_turns % 4;
         for _ in 0..turns {
             full = full.rotated(Rotation::Cw90);
         }
-        Some(Arc::new(full))
+        Some(full.to_rgba_image())
     }
 
     fn copy_current_to_clipboard(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let Some(image) = self.load_current_full_image() else {
+        if self.clipboard_copying {
+            return;
+        }
+        let Some(image) = self.current_image.as_ref().cloned() else {
             return;
         };
-        let rgba = image.to_rgba_image();
-        let bytes = rgba.as_raw();
-        let img_data = ImageData {
-            width: image.width as usize,
-            height: image.height as usize,
-            bytes: Cow::Borrowed(bytes),
-        };
-        let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => self.show_toast(
-                locale.pick(
-                    "已复制图片",
-                    "已複製圖片",
-                    "Image copied",
-                    "画像をコピーしました",
-                ),
-                false,
-                cx,
-            ),
-            Err(err) => {
-                log::warn!("复制图片到剪贴板失败: {err}");
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                };
-                self.show_toast(msg, true, cx);
-            }
-        }
+        let path = self.files.get(self.current_index).cloned();
+        let rotation_turns = self.rotation_turns;
+        self.clipboard_copying = true;
+
+        let task = cx.background_executor().spawn(async move {
+            let Some(rgba) = Self::resolve_full_image_rgba(image, path, rotation_turns) else {
+                return Ok(false);
+            };
+            let img_data = ImageData {
+                width: rgba.width() as usize,
+                height: rgba.height() as usize,
+                bytes: Cow::Borrowed(rgba.as_raw()),
+            };
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map(|()| true)
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.clipboard_copying = false;
+                let locale = app.locale();
+                match result {
+                    Ok(true) => app.show_toast(
+                        locale.pick(
+                            "已复制图片",
+                            "已複製圖片",
+                            "Image copied",
+                            "画像をコピーしました",
+                        ),
+                        false,
+                        cx,
+                    ),
+                    Ok(false) => app.show_toast(
+                        locale.pick(
+                            "无法读取完整图片进行复制",
+                            "無法讀取完整圖片以供複製",
+                            "Unable to load full image for clipboard",
+                            "コピー用のフル解像度画像を読み込めませんでした",
+                        ),
+                        true,
+                        cx,
+                    ),
+                    Err(err) => {
+                        log::warn!("复制图片到剪贴板失败: {err}");
+                        let msg = match locale {
+                            Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                            Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                            Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                            Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                        };
+                        app.show_toast(msg, true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn copy_current_path_to_clipboard(&mut self, cx: &mut Context<Self>) {

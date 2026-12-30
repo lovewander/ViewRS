@@ -203,7 +203,10 @@ fn zoom_editor_at(
 impl ViewRsApp {
     pub(super) fn open_editor_dialog(&mut self, cx: &mut Context<Self>) {
         self.mark_active();
-        let Some(image) = self.load_current_full_image() else {
+        if self.editor_loading {
+            return;
+        }
+        let Some(image) = self.current_image.as_ref().cloned() else {
             let locale = self.locale();
             self.show_toast(
                 locale.pick(
@@ -217,27 +220,76 @@ impl ViewRsApp {
             );
             return;
         };
-        let base_rgba = Arc::new(image.to_rgba_image());
-        self.editor_edits = EditAdjustments::default();
-        self.editor_preview = Some(editor::build_editor_preview(
-            &base_rgba,
-            &self.editor_edits,
-            EDITOR_PREVIEW_MAX_EDGE,
-        ));
-        self.editor_base_rgba = Some(base_rgba);
-        self.editor_crop_drag = None;
-        self.editor_zoom = EDITOR_MIN_ZOOM;
-        self.editor_pan_x = 0.0;
-        self.editor_pan_y = 0.0;
-        self.editor_saving = false;
-        self.show_editor_dialog = true;
-        cx.notify();
+        let path = self.files.get(self.current_index).cloned();
+        let target_path = path.clone();
+        let rotation_turns = self.rotation_turns;
+        self.editor_open_gen = self.editor_open_gen.wrapping_add(1);
+        let open_gen = self.editor_open_gen;
+        self.editor_loading = true;
+
+        let task = cx.background_executor().spawn(async move {
+            let rgba = Self::resolve_full_image_rgba(image, path, rotation_turns)?;
+            let base_rgba = Arc::new(rgba);
+            let preview = editor::build_editor_preview(
+                &base_rgba,
+                &EditAdjustments::default(),
+                EDITOR_PREVIEW_MAX_EDGE,
+            );
+            Some((base_rgba, preview))
+        });
+
+        cx.spawn(async move |this, cx| {
+            let loaded = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let stale = app.editor_open_gen != open_gen
+                    || app.files.get(app.current_index) != target_path.as_ref();
+                if stale {
+                    if let Some((_, preview)) = loaded {
+                        cx.drop_image(preview, None);
+                    }
+                    if app.editor_open_gen == open_gen {
+                        app.editor_loading = false;
+                    }
+                    return;
+                }
+                app.editor_loading = false;
+                let Some((base_rgba, preview)) = loaded else {
+                    let locale = app.locale();
+                    app.show_toast(
+                        locale.pick(
+                            "无法加载完整图像进行编辑",
+                            "無法載入完整影像以進行編輯",
+                            "Unable to load full image for editing",
+                            "編集用のフル解像度画像を読み込めませんでした",
+                        ),
+                        true,
+                        cx,
+                    );
+                    return;
+                };
+                app.editor_edits = EditAdjustments::default();
+                if let Some(old) = app.editor_preview.replace(preview) {
+                    cx.drop_image(old, None);
+                }
+                app.editor_base_rgba = Some(base_rgba);
+                app.editor_crop_drag = None;
+                app.editor_zoom = EDITOR_MIN_ZOOM;
+                app.editor_pan_x = 0.0;
+                app.editor_pan_y = 0.0;
+                app.editor_saving = false;
+                app.show_editor_dialog = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn close_editor_dialog(&mut self, cx: &mut Context<Self>) {
         if self.editor_saving {
             return;
         }
+        self.editor_open_gen = self.editor_open_gen.wrapping_add(1);
+        self.editor_loading = false;
         self.show_editor_dialog = false;
         self.editor_crop_drag = None;
         self.editor_zoom = EDITOR_MIN_ZOOM;
@@ -279,46 +331,67 @@ impl ViewRsApp {
     }
 
     fn copy_edited_to_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(base) = self.editor_base_rgba.as_ref() else {
+        if self.editor_saving {
+            return;
+        }
+        let Some(base) = self.editor_base_rgba.clone() else {
             return;
         };
-        let edited = editor::apply_edits(base, &self.editor_edits, true);
-        let img_data = ImageData {
-            width: edited.width() as usize,
-            height: edited.height() as usize,
-            bytes: Cow::Borrowed(edited.as_raw()),
-        };
-        let locale = self.locale();
-        match Clipboard::new().and_then(|mut cb| cb.set_image(img_data)) {
-            Ok(()) => {
-                self.show_editor_dialog = false;
-                self.editor_crop_drag = None;
-                if let Some(old) = self.editor_preview.take() {
-                    cx.drop_image(old, None);
+        let edits = self.editor_edits;
+        self.editor_saving = true;
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            let edited = editor::apply_edits(&base, &edits, true);
+            let img_data = ImageData {
+                width: edited.width() as usize,
+                height: edited.height() as usize,
+                bytes: Cow::Borrowed(edited.as_raw()),
+            };
+            Clipboard::new()
+                .and_then(|mut cb| cb.set_image(img_data))
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.editor_saving = false;
+                let locale = app.locale();
+                match result {
+                    Ok(()) => {
+                        app.show_editor_dialog = false;
+                        app.editor_crop_drag = None;
+                        if let Some(old) = app.editor_preview.take() {
+                            cx.drop_image(old, None);
+                        }
+                        app.editor_base_rgba = None;
+                        app.show_toast(
+                            locale.pick(
+                                "已复制图片",
+                                "已複製圖片",
+                                "Image copied",
+                                "画像をコピーしました",
+                            ),
+                            false,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        let msg = match locale {
+                            Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
+                            Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
+                            Locale::EnUs => format!("Clipboard unavailable: {err}"),
+                            Locale::JaJp => format!("クリップボードを利用できません：{err}"),
+                        };
+                        app.show_toast(msg, true, cx);
+                        cx.notify();
+                    }
                 }
-                self.editor_base_rgba = None;
-                self.show_toast(
-                    locale.pick(
-                        "已复制图片",
-                        "已複製圖片",
-                        "Image copied",
-                        "画像をコピーしました",
-                    ),
-                    false,
-                    cx,
-                );
-                cx.notify();
-            }
-            Err(err) => {
-                let msg = match locale {
-                    Locale::ZhCn => format!("剪贴板暂不可用：{err}"),
-                    Locale::ZhTw => format!("剪貼簿暫不可用：{err}"),
-                    Locale::EnUs => format!("Clipboard unavailable: {err}"),
-                    Locale::JaJp => format!("クリップボードを利用できません：{err}"),
-                };
-                self.show_toast(msg, true, cx);
-            }
-        }
+            });
+        })
+        .detach();
     }
 
     fn quick_save_edited_png(&mut self, cx: &mut Context<Self>) {
