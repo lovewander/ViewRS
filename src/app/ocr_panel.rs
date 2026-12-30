@@ -424,7 +424,7 @@ impl ViewRsApp {
 
         // 无 Shift 移动：从当前选区起点/终点逐字移动，不跳字；
         // 按住 Shift 扩选：从当前焦点边界（focus）按光标边界连续扩展或回退。
-        let (cur_line, cur_pos) = if extend {
+        let (mut cur_line, mut cur_pos) = if extend {
             self.ocr_sel_focus.unwrap_or((valid[0], 0))
         } else {
             let a = self.ocr_sel_anchor.unwrap_or((valid[0], 0));
@@ -441,6 +441,12 @@ impl ViewRsApp {
                 (a.0, a.1.saturating_sub(1))
             }
         };
+        if cur_line >= self.ocr_lines.len() || self.ocr_lines[cur_line].glyphs.is_empty() {
+            cur_line = valid[0];
+            cur_pos = 0;
+        } else {
+            cur_pos = cur_pos.min(self.ocr_lines[cur_line].glyphs.len());
+        }
 
         let cur_pos_in_valid = valid.iter().position(|&i| i == cur_line).unwrap_or(0);
 

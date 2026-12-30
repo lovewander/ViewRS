@@ -1465,6 +1465,9 @@ fn extract_dpi(exif: &exif::Exif) -> Option<String> {
     };
     let xr = xd.round() as u32;
     let yr = yd.round() as u32;
+    if xr == 0 || yr == 0 || xr > 100_000 || yr > 100_000 {
+        return None;
+    }
     if xr == yr {
         Some(format!("{xr} dpi"))
     } else {
@@ -1480,6 +1483,9 @@ fn extract_exif_color_info(exif: &exif::Exif) -> Option<String> {
         .get_field(Tag::SamplesPerPixel, In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
         .unwrap_or(1);
+    if !(1..=64).contains(&bps) || !(1..=16).contains(&spp) {
+        return None;
+    }
     let model = exif
         .get_field(Tag::PhotometricInterpretation, In::PRIMARY)
         .and_then(|f| f.value.get_uint(0))
@@ -1497,7 +1503,10 @@ fn extract_exif_color_info(exif: &exif::Exif) -> Option<String> {
             4 => "RGBA",
             _ => "Color",
         });
-    Some(format!("{model} · {bps}-bit ({} bpp)", bps * spp))
+    Some(format!(
+        "{model} · {bps}-bit ({} bpp)",
+        bps.saturating_mul(spp)
+    ))
 }
 
 fn detect_actual_format(head: &[u8]) -> Option<&'static str> {
@@ -1565,6 +1574,9 @@ fn parse_header_color_info(head: &[u8]) -> Option<String> {
     if head.len() >= 26 && head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR" {
         let bit_depth = head[24];
         let color_type = head[25];
+        if !matches!(bit_depth, 1 | 2 | 4 | 8 | 16) {
+            return None;
+        }
         let (model, channels): (&str, u16) = match color_type {
             0 => ("Grayscale", 1),
             2 => ("RGB", 3),
@@ -1604,6 +1616,9 @@ fn parse_header_color_info(head: &[u8]) -> Option<String> {
                 if i + 8 <= head.len() {
                     let precision = head[i + 2];
                     let components = head[i + 7];
+                    if !(1..=32).contains(&precision) || !(1..=16).contains(&components) {
+                        return None;
+                    }
                     let model = match components {
                         1 => "Grayscale",
                         3 => "YCbCr",
