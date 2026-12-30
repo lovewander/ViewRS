@@ -107,6 +107,13 @@ Filename: "{app}\viewrs.exe"; Flags: nowait; Check: IsAutoUpdateRelaunch
 Filename: "{sys}\regsvr32.exe"; Parameters: "/s /u ""{app}\viewrs_thumb.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterViewRSThumb"
 
 [Code]
+procedure SHChangeNotify(wEventId: Longint; uFlags: Cardinal; dwItem1, dwItem2: Longint);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+const
+  SHCNE_ASSOCCHANGED = $08000000;
+  SHCNF_IDLIST = $0000;
+
 function IsAutoUpdateRelaunch: Boolean;
 var
   I: Integer;
@@ -120,4 +127,51 @@ begin
       Exit;
     end;
   end;
+end;
+
+procedure CleanupFileAssociations;
+var
+  SubKeys, ValueNames: TArrayOfString;
+  I, J: Integer;
+  SubKey, OpenWithKey, ValName: String;
+begin
+  // 清理应用内「设置 → 默认应用」写入的 ViewRS.Image.* ProgId 与 OpenWithProgids 残留
+  if RegGetSubkeyNames(HKCU, 'Software\Classes', SubKeys) then
+  begin
+    for I := 0 to GetArrayLength(SubKeys) - 1 do
+    begin
+      SubKey := SubKeys[I];
+      if Pos('ViewRS.Image.', SubKey) = 1 then
+      begin
+        RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\' + SubKey);
+      end
+      else if (Length(SubKey) > 1) and (SubKey[1] = '.') then
+      begin
+        OpenWithKey := 'Software\Classes\' + SubKey + '\OpenWithProgids';
+        if RegGetValueNames(HKCU, OpenWithKey, ValueNames) then
+        begin
+          for J := 0 to GetArrayLength(ValueNames) - 1 do
+          begin
+            ValName := ValueNames[J];
+            if Pos('ViewRS.Image.', ValName) = 1 then
+              RegDeleteValue(HKCU, OpenWithKey, ValName);
+          end;
+        end;
+      end;
+    end;
+  end;
+
+  // 清理默认应用注册与 Applications 兜底项
+  RegDeleteValue(HKCU, 'Software\RegisteredApplications', 'ViewRS');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\ViewRS');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\viewrs.exe');
+
+  // 通知资源管理器立即刷新文件关联与右键「打开方式」缓存
+  SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CleanupFileAssociations;
 end;
