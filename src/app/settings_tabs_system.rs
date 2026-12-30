@@ -976,18 +976,17 @@ impl ViewRsApp {
                 );
 
             if !note_lines.is_empty() {
+                // 不再设置内层 `max_h` 与独立滚动，避免与外层 `settings-scroll-body` 发生双重滚动打架。
                 let mut notes_box = div()
                     .id("settings-update-notes")
-                    .max_h(px(150.0))
-                    .overflow_y_scroll()
-                    .p_2p5()
+                    .p_3()
                     .rounded_lg()
                     .bg(rgb(palette.canvas_bg))
                     .border_1()
                     .border_color(rgb(palette.border_color))
                     .flex()
                     .flex_col()
-                    .gap_1();
+                    .gap_1p5();
                 for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
                     if is_heading {
                         let mut h = div()

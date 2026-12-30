@@ -993,9 +993,15 @@ impl ViewRsApp {
     pub(super) fn render_whats_new_dialog(
         &self,
         palette: ThemePalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale();
+        let vp = window.viewport_size();
+        let vw = f32::from(vp.width);
+        let vh = f32::from(vp.height);
+        let dialog_w = (vw - 48.0).min(660.0).max(360.0_f32.min(vw));
+        let notes_max_h = (vh - 220.0).clamp(180.0, 480.0);
         let primary_fg = match self.theme {
             ThemeMode::Dark => 0x131314,
             ThemeMode::Light => 0xffffff,
@@ -1008,16 +1014,16 @@ impl ViewRsApp {
         let note_lines = updater::format_notes_for_ui(&notes);
         let mut notes_box = div()
             .id("whats-new-notes-scroll")
-            .max_h(px(260.0))
+            .max_h(px(notes_max_h))
             .overflow_y_scroll()
-            .p_3()
+            .p_4()
             .rounded_lg()
             .bg(rgb(palette.canvas_bg))
             .border_1()
             .border_color(rgb(palette.border_color))
             .flex()
             .flex_col()
-            .gap_1p5();
+            .gap_2();
         for (idx, (is_heading, text)) in note_lines.into_iter().enumerate() {
             if is_heading {
                 let mut h = div()
@@ -1042,8 +1048,7 @@ impl ViewRsApp {
         let card = div()
             .id("whats-new-card")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(520.0))
-            .max_w(px(560.0))
+            .w(px(dialog_w))
             .rounded_xl()
             .bg(rgb(palette.surface_bg))
             .border_1()

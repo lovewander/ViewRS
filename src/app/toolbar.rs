@@ -1723,12 +1723,15 @@ impl ViewRsApp {
         &self,
         palette: ThemePalette,
         alpha: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(meta) = self.metadata.as_ref() else {
             return div().into_any_element();
         };
         let locale = self.locale();
+        let vh = f32::from(window.viewport_size().height);
+        let max_h = (vh - 108.0).clamp(160.0, 540.0);
 
         let mut panel = div()
             .id("info-overlay")
@@ -1738,7 +1741,7 @@ impl ViewRsApp {
             .top(px(52.0))
             .right(px(16.0 - 6.0 * (1.0 - alpha)))
             .w(px(308.0))
-            .max_h(px(540.0))
+            .max_h(px(max_h))
             .opacity(alpha)
             .overflow_y_scroll()
             .p_4()

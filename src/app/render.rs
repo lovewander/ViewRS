@@ -1278,7 +1278,8 @@ impl Render for ViewRsApp {
         }
 
         if self.info_fade.is_visible() && self.metadata.is_some() && !self.has_modal_dialog() {
-            canvas = canvas.child(self.render_info_overlay(palette, self.info_fade.value(), cx));
+            canvas =
+                canvas.child(self.render_info_overlay(palette, self.info_fade.value(), window, cx));
         }
 
         if self.show_ocr_panel && self.ocr_loading && !self.has_modal_dialog() {
@@ -1308,7 +1309,7 @@ impl Render for ViewRsApp {
         }
 
         if self.show_whats_new {
-            canvas = canvas.child(self.render_whats_new_dialog(palette, cx));
+            canvas = canvas.child(self.render_whats_new_dialog(palette, window, cx));
         }
 
         if self.show_assoc_dialog {
