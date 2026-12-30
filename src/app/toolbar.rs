@@ -1747,6 +1747,25 @@ impl ViewRsApp {
         let vh = f32::from(window.viewport_size().height);
         let max_h = (vh - 108.0).clamp(160.0, 540.0);
 
+        let format_display = match meta.actual_format.as_deref() {
+            Some(actual)
+                if !actual.eq_ignore_ascii_case(&meta.format_label)
+                    && !(actual.eq_ignore_ascii_case("JPEG")
+                        && meta.format_label.eq_ignore_ascii_case("JPG"))
+                    && !(actual.eq_ignore_ascii_case("TIFF")
+                        && meta.format_label.eq_ignore_ascii_case("TIF")) =>
+            {
+                match locale {
+                    Locale::ZhCn => format!("{actual}（扩展名 {}）", meta.format_label),
+                    Locale::ZhTw => format!("{actual}（副檔名 {}）", meta.format_label),
+                    Locale::EnUs => format!("{actual} (ext: {})", meta.format_label),
+                    Locale::JaJp => format!("{actual}（拡張子 {}）", meta.format_label),
+                }
+            }
+            Some(actual) => actual.to_owned(),
+            None => meta.format_label.clone(),
+        };
+
         let mut panel = div()
             .id("info-overlay")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1820,9 +1839,25 @@ impl ViewRsApp {
             ))
             .child(info_row(
                 locale.pick("格式", "格式", "Format", "形式"),
-                &meta.format_label,
+                &format_display,
                 palette,
             ));
+
+        if let Some(ref color_info) = meta.color_info {
+            panel = panel.child(info_row(
+                locale.pick("色彩", "色彩", "Color", "カラー"),
+                color_info,
+                palette,
+            ));
+        }
+
+        if let Some(ref modified_at) = meta.modified_at {
+            panel = panel.child(info_row(
+                locale.pick("修改时间", "修改時間", "Modified", "更新日時"),
+                modified_at,
+                palette,
+            ));
+        }
 
         if let Some(image) = self.current_image.as_ref()
             && image.is_animated()
@@ -1878,19 +1913,109 @@ impl ViewRsApp {
                 palette,
             ));
         }
-        if let Some(ref orientation) = meta.orientation {
-            panel = panel.child(info_row(
-                locale.pick("方向", "方向", "Orientation", "向き"),
-                orientation,
-                palette,
-            ));
-        }
-        if let Some(ref software) = meta.software {
-            panel = panel.child(info_row(
-                locale.pick("软件", "軟體", "Software", "ソフトウェア"),
-                software,
-                palette,
-            ));
+
+        let has_more_details = meta.color_space.is_some()
+            || meta.focal_length.is_some()
+            || meta.exposure_bias.is_some()
+            || meta.white_balance.is_some()
+            || meta.flash.is_some()
+            || meta.metering_mode.is_some()
+            || meta.dpi.is_some()
+            || meta.orientation.is_some()
+            || meta.software.is_some();
+
+        if has_more_details {
+            let toggle_label = if self.info_show_more {
+                locale.pick(
+                    "收起详情 ▴",
+                    "收合詳情 ▴",
+                    "Hide details ▴",
+                    "詳細を閉じる ▴",
+                )
+            } else {
+                locale.pick("更多详情 ▾", "更多詳情 ▾", "More details ▾", "詳細を表示 ▾")
+            };
+            panel = panel.child(
+                div()
+                    .id("info-toggle-more")
+                    .mt_1()
+                    .py_0p5()
+                    .self_start()
+                    .text_color(rgb(palette.accent))
+                    .cursor_pointer()
+                    .hover(move |s| s.opacity(0.85))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.info_show_more = !this.info_show_more;
+                        cx.notify();
+                    }))
+                    .child(toggle_label),
+            );
+
+            if self.info_show_more {
+                if let Some(ref cs) = meta.color_space {
+                    panel = panel.child(info_row(
+                        locale.pick("色彩空间", "色彩空間", "Color Space", "色空間"),
+                        cs,
+                        palette,
+                    ));
+                }
+                if let Some(ref fl) = meta.focal_length {
+                    panel = panel.child(info_row(
+                        locale.pick("焦距", "焦距", "Focal Length", "焦点距離"),
+                        fl,
+                        palette,
+                    ));
+                }
+                if let Some(ref eb) = meta.exposure_bias {
+                    panel = panel.child(info_row(
+                        locale.pick("曝光补偿", "曝光補償", "Exp. Bias", "露出補正"),
+                        eb,
+                        palette,
+                    ));
+                }
+                if let Some(ref wb) = meta.white_balance {
+                    panel = panel.child(info_row(
+                        locale.pick("白平衡", "白平衡", "White Balance", "ホワイトバランス"),
+                        wb,
+                        palette,
+                    ));
+                }
+                if let Some(ref fls) = meta.flash {
+                    panel = panel.child(info_row(
+                        locale.pick("闪光灯", "閃光燈", "Flash", "フラッシュ"),
+                        fls,
+                        palette,
+                    ));
+                }
+                if let Some(ref mm) = meta.metering_mode {
+                    panel = panel.child(info_row(
+                        locale.pick("测光模式", "測光模式", "Metering", "測光モード"),
+                        mm,
+                        palette,
+                    ));
+                }
+                if let Some(ref dpi) = meta.dpi {
+                    panel = panel.child(info_row(
+                        locale.pick("分辨率", "解析度", "DPI", "解像度"),
+                        dpi,
+                        palette,
+                    ));
+                }
+                if let Some(ref orientation) = meta.orientation {
+                    panel = panel.child(info_row(
+                        locale.pick("方向", "方向", "Orientation", "向き"),
+                        orientation,
+                        palette,
+                    ));
+                }
+                if let Some(ref software) = meta.software {
+                    panel = panel.child(info_row(
+                        locale.pick("软件", "軟體", "Software", "ソフトウェア"),
+                        software,
+                        palette,
+                    ));
+                }
+            }
         }
 
         if let Some(ref gps) = meta.gps {

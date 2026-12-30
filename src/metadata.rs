@@ -95,8 +95,16 @@ pub struct ImageMetadata {
     pub height: u32,
     /// 可读的文件大小字符串（如 `2.45 MB`）。
     pub file_size: String,
-    /// 图片格式标签。
+    /// 图片格式标签（按扩展名或解码器传入）。
     pub format_label: String,
+    /// 通过文件头魔数检测出的真实图片格式（与 `format_label` 不一致时用于提示）。
+    pub actual_format: Option<String>,
+    /// 文件最后修改时间（UTC 格式字符串）。
+    pub modified_at: Option<String>,
+    /// 色彩模型与色深说明（如 `RGBA · 8-bit (32 bpp)`）。
+    pub color_info: Option<String>,
+    /// 色彩空间说明（如 `sRGB`、`Display P3`、`Adobe RGB`）。
+    pub color_space: Option<String>,
     /// 相机型号（EXIF `Model`）。
     pub camera: Option<String>,
     /// 镜头型号（EXIF `LensModel`）。
@@ -107,6 +115,18 @@ pub struct ImageMetadata {
     pub shutter_speed: Option<String>,
     /// 感光度（EXIF `PhotographicSensitivity`，如 `ISO 400`）。
     pub iso: Option<String>,
+    /// 焦距（EXIF `FocalLength` / `FocalLengthIn35mmFilm`）。
+    pub focal_length: Option<String>,
+    /// 曝光补偿（EXIF `ExposureBiasValue`）。
+    pub exposure_bias: Option<String>,
+    /// 白平衡（EXIF `WhiteBalance`）。
+    pub white_balance: Option<String>,
+    /// 闪光灯状态（EXIF `Flash`）。
+    pub flash: Option<String>,
+    /// 测光模式（EXIF `MeteringMode`）。
+    pub metering_mode: Option<String>,
+    /// 分辨率密度（EXIF `XResolution` / `YResolution`）。
+    pub dpi: Option<String>,
     /// 拍摄时间（EXIF `DateTimeOriginal`）。
     pub taken_at: Option<String>,
     /// 原始方向说明（EXIF `Orientation`）。
@@ -122,7 +142,7 @@ pub struct ImageMetadata {
 }
 
 impl ImageMetadata {
-    /// 轻量构建基础元数据（仅 `stat` 文件大小，不读取文件内容、不解析 EXIF/AI）。
+    /// 轻量构建基础元数据（仅 `stat` 文件大小与修改时间，不读取文件内容、不解析 EXIF/AI）。
     #[must_use]
     pub fn basic_from_path(path: &Path, width: u32, height: u32, format_label: &str) -> Self {
         let file_name = path
@@ -131,9 +151,14 @@ impl ImageMetadata {
             .unwrap_or("未命名")
             .to_owned();
 
-        let file_size = fs::metadata(path)
-            .map(|m| format_file_size(m.len()))
-            .unwrap_or_else(|_| "未知".to_owned());
+        let (file_size, modified_at) = match fs::metadata(path) {
+            Ok(m) => {
+                let sz = format_file_size(m.len());
+                let mtime = m.modified().ok().and_then(format_system_time_utc);
+                (sz, mtime)
+            }
+            Err(_) => ("未知".to_owned(), None),
+        };
 
         Self {
             file_name,
@@ -141,12 +166,13 @@ impl ImageMetadata {
             height,
             file_size,
             format_label: format_label.to_owned(),
+            modified_at,
             details_loaded: false,
             ..Self::default()
         }
     }
 
-    /// 按需读取 EXIF、GPS 与 AI 绘图生成元数据（仅在展开 `I` 信息面板时调用）。
+    /// 按需读取真实格式、色彩/色深、EXIF、GPS 与 AI 绘图生成元数据（仅在展开 `I` 信息面板时调用）。
     pub fn load_details(&mut self, path: &Path) {
         if self.details_loaded {
             return;
@@ -159,6 +185,42 @@ impl ImageMetadata {
             self.aperture = exif_text(&exif, Tag::FNumber).map(|v| format!("f/{v}"));
             self.shutter_speed = exif_text(&exif, Tag::ExposureTime).map(|v| format!("{v} s"));
             self.iso = exif_text(&exif, Tag::PhotographicSensitivity).map(|v| format!("ISO {v}"));
+            self.focal_length = extract_focal_length(&exif);
+            self.exposure_bias = extract_exposure_bias(&exif);
+            self.white_balance = exif
+                .get_field(Tag::WhiteBalance, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(|v| match v {
+                    0 => Some("Auto".to_owned()),
+                    1 => Some("Manual".to_owned()),
+                    _ => None,
+                });
+            self.flash = exif
+                .get_field(Tag::Flash, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .map(|v| {
+                    if (v & 0x01) != 0 {
+                        "Fired".to_owned()
+                    } else {
+                        "Off".to_owned()
+                    }
+                });
+            self.metering_mode = exif
+                .get_field(Tag::MeteringMode, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(metering_mode_label)
+                .map(str::to_owned);
+            self.dpi = extract_dpi(&exif);
+            self.color_space = exif
+                .get_field(Tag::ColorSpace, In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+                .and_then(|v| match v {
+                    1 => Some("sRGB".to_owned()),
+                    2 => Some("Adobe RGB".to_owned()),
+                    0xffff => Some("Uncalibrated".to_owned()),
+                    _ => None,
+                });
+            self.color_info = extract_exif_color_info(&exif);
             self.taken_at = exif_text(&exif, Tag::DateTimeOriginal);
             self.orientation = exif
                 .get_field(Tag::Orientation, In::PRIMARY)
@@ -172,7 +234,19 @@ impl ImageMetadata {
         let Some((head, tail)) = read_head_tail(path) else {
             return;
         };
-        let is_png = self.format_label.eq_ignore_ascii_case("PNG")
+
+        self.actual_format = detect_actual_format(&head).map(str::to_owned);
+        if let Some(info) = parse_header_color_info(&head)
+            && self.color_info.is_none()
+        {
+            self.color_info = Some(info);
+        }
+        if self.color_space.is_none() {
+            self.color_space = parse_header_color_space(&head);
+        }
+
+        let is_png = self.actual_format.as_deref() == Some("PNG")
+            || self.format_label.eq_ignore_ascii_case("PNG")
             || head.starts_with(b"\x89PNG\r\n\x1a\n")
             || path
                 .extension()
@@ -1296,6 +1370,368 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
+fn format_system_time_utc(time: std::time::SystemTime) -> Option<String> {
+    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let hour = tod / 3_600;
+    let minute = (tod % 3_600) / 60;
+    let second = tod % 60;
+    // Howard Hinnant's civil_from_days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    Some(format!(
+        "{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02} UTC"
+    ))
+}
+
+fn metering_mode_label(code: u32) -> Option<&'static str> {
+    match code {
+        1 => Some("Average"),
+        2 => Some("Center-weighted"),
+        3 => Some("Spot"),
+        4 => Some("Multi-spot"),
+        5 => Some("Pattern"),
+        6 => Some("Partial"),
+        _ => None,
+    }
+}
+
+fn extract_focal_length(exif: &exif::Exif) -> Option<String> {
+    let focal = exif
+        .get_field(Tag::FocalLength, In::PRIMARY)
+        .and_then(|f| match &f.value {
+            exif::Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => {
+                Some(v[0].num as f64 / v[0].denom as f64)
+            }
+            _ => None,
+        });
+    let eq35 = exif
+        .get_field(Tag::FocalLengthIn35mmFilm, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0));
+    match (focal, eq35) {
+        (Some(mm), Some(e)) if e > 0 => Some(format!("{mm:.1} mm (35mm: {e} mm)")),
+        (Some(mm), _) => Some(format!("{mm:.1} mm")),
+        (None, Some(e)) if e > 0 => Some(format!("{e} mm (35mm)")),
+        _ => None,
+    }
+}
+
+fn extract_exposure_bias(exif: &exif::Exif) -> Option<String> {
+    let field = exif.get_field(Tag::ExposureBiasValue, In::PRIMARY)?;
+    match &field.value {
+        exif::Value::SRational(v) if !v.is_empty() && v[0].denom != 0 => {
+            let ev = v[0].num as f64 / v[0].denom as f64;
+            if ev.abs() < 0.005 {
+                Some("0 EV".to_owned())
+            } else {
+                Some(format!("{ev:+.1} EV"))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_dpi(exif: &exif::Exif) -> Option<String> {
+    let read_rat = |tag: Tag| -> Option<f64> {
+        exif.get_field(tag, In::PRIMARY)
+            .and_then(|f| match &f.value {
+                exif::Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => {
+                    Some(v[0].num as f64 / v[0].denom as f64)
+                }
+                _ => None,
+            })
+    };
+    let x = read_rat(Tag::XResolution)?;
+    let y = read_rat(Tag::YResolution).unwrap_or(x);
+    if !x.is_finite() || !y.is_finite() || x <= 0.0 || y <= 0.0 {
+        return None;
+    }
+    let unit = exif
+        .get_field(Tag::ResolutionUnit, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0));
+    let (xd, yd) = if unit == Some(3) {
+        (x * 2.54, y * 2.54)
+    } else {
+        (x, y)
+    };
+    let xr = xd.round() as u32;
+    let yr = yd.round() as u32;
+    if xr == yr {
+        Some(format!("{xr} dpi"))
+    } else {
+        Some(format!("{xr} × {yr} dpi"))
+    }
+}
+
+fn extract_exif_color_info(exif: &exif::Exif) -> Option<String> {
+    let bps = exif
+        .get_field(Tag::BitsPerSample, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))?;
+    let spp = exif
+        .get_field(Tag::SamplesPerPixel, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .unwrap_or(1);
+    let model = exif
+        .get_field(Tag::PhotometricInterpretation, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .and_then(|p| match p {
+            0 | 1 => Some("Grayscale"),
+            2 => Some(if spp >= 4 { "RGBA" } else { "RGB" }),
+            3 => Some("Indexed"),
+            5 => Some("CMYK"),
+            6 => Some("YCbCr"),
+            _ => None,
+        })
+        .unwrap_or(match spp {
+            1 => "Grayscale",
+            3 => "RGB",
+            4 => "RGBA",
+            _ => "Color",
+        });
+    Some(format!("{model} · {bps}-bit ({} bpp)", bps * spp))
+}
+
+fn detect_actual_format(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("PNG");
+    }
+    if head.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("JPEG");
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Some("GIF");
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Some("WebP");
+    }
+    if head.starts_with(b"BM") {
+        return Some("BMP");
+    }
+    if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        return Some("TIFF");
+    }
+    if head.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        return Some("ICO");
+    }
+    if head.starts_with(b"qoif") {
+        return Some("QOI");
+    }
+    if head.starts_with(&[0xff, 0x0a])
+        || head.starts_with(&[
+            0x00, 0x00, 0x00, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a,
+        ])
+    {
+        return Some("JXL");
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        let brand = &head[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("AVIF");
+        }
+        if matches!(
+            brand,
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1"
+        ) {
+            return Some("HEIC");
+        }
+    }
+    if head.len() >= 2 && head[0] == b'P' && matches!(head[1], b'1'..=b'7') {
+        return Some("PNM");
+    }
+    let trim_start = head
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(head.len());
+    let sample = &head[trim_start..head.len().min(trim_start + 512)];
+    if sample.starts_with(b"<svg")
+        || sample.starts_with(b"<?xml") && sample.windows(4).any(|w| w == b"<svg")
+    {
+        return Some("SVG");
+    }
+    None
+}
+
+fn parse_header_color_info(head: &[u8]) -> Option<String> {
+    // PNG IHDR
+    if head.len() >= 26 && head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR" {
+        let bit_depth = head[24];
+        let color_type = head[25];
+        let (model, channels): (&str, u16) = match color_type {
+            0 => ("Grayscale", 1),
+            2 => ("RGB", 3),
+            3 => ("Indexed", 1),
+            4 => ("Grayscale+A", 2),
+            6 => ("RGBA", 4),
+            _ => return None,
+        };
+        let bpp = u16::from(bit_depth) * channels;
+        return Some(format!("{model} · {bit_depth}-bit ({bpp} bpp)"));
+    }
+
+    // JPEG SOF0..SOF15
+    if head.starts_with(&[0xff, 0xd8]) {
+        let mut i = 2usize;
+        while i + 9 < head.len() {
+            if head[i] != 0xff {
+                i += 1;
+                continue;
+            }
+            while i < head.len() && head[i] == 0xff {
+                i += 1;
+            }
+            if i >= head.len() {
+                break;
+            }
+            let marker = head[i];
+            i += 1;
+            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            if i + 2 > head.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([head[i], head[i + 1]]) as usize;
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+                if i + 8 <= head.len() {
+                    let precision = head[i + 2];
+                    let components = head[i + 7];
+                    let model = match components {
+                        1 => "Grayscale",
+                        3 => "YCbCr",
+                        4 => "CMYK",
+                        _ => "Color",
+                    };
+                    let bpp = u16::from(precision) * u16::from(components);
+                    return Some(format!("{model} · {precision}-bit ({bpp} bpp)"));
+                }
+                break;
+            }
+            if seg_len < 2 {
+                break;
+            }
+            i = i.saturating_add(seg_len);
+        }
+        return None;
+    }
+
+    // GIF
+    if head.len() >= 11 && (head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")) {
+        let packed = head[10];
+        let color_res = ((packed >> 4) & 0x07) + 1;
+        return Some(format!("Indexed · {color_res}-bit"));
+    }
+
+    // BMP
+    if head.len() >= 30 && head.starts_with(b"BM") {
+        let bpp = u16::from_le_bytes([head[28], head[29]]);
+        if bpp > 0 {
+            let model = match bpp {
+                1 | 4 | 8 => "Indexed",
+                16 | 24 => "RGB",
+                32 => "RGBA",
+                _ => "Color",
+            };
+            return Some(format!("{model} · {bpp} bpp"));
+        }
+    }
+
+    // WebP
+    if head.len() >= 21 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        let chunk = &head[12..16];
+        if chunk == b"VP8X" {
+            let has_alpha = (head[20] & 0x10) != 0;
+            return Some(if has_alpha {
+                "RGBA · 8-bit (32 bpp)".to_owned()
+            } else {
+                "RGB · 8-bit (24 bpp)".to_owned()
+            });
+        }
+        if chunk == b"VP8L" && head.len() >= 25 {
+            let has_alpha = (head[24] & 0x10) != 0;
+            return Some(if has_alpha {
+                "RGBA · 8-bit (32 bpp)".to_owned()
+            } else {
+                "RGB · 8-bit (24 bpp)".to_owned()
+            });
+        }
+        if chunk == b"VP8 " {
+            return Some("YCbCr · 8-bit (24 bpp)".to_owned());
+        }
+    }
+
+    // QOI
+    if head.len() >= 14 && head.starts_with(b"qoif") {
+        let channels = head[12];
+        return Some(match channels {
+            3 => "RGB · 8-bit (24 bpp)".to_owned(),
+            4 => "RGBA · 8-bit (32 bpp)".to_owned(),
+            _ => return None,
+        });
+    }
+
+    // SVG
+    if detect_actual_format(head) == Some("SVG") {
+        return Some("Vector (RGBA)".to_owned());
+    }
+
+    None
+}
+
+fn parse_header_color_space(head: &[u8]) -> Option<String> {
+    if head.len() >= 14 && head.starts_with(b"qoif") {
+        return match head[13] {
+            0 => Some("sRGB".to_owned()),
+            1 => Some("Linear".to_owned()),
+            _ => None,
+        };
+    }
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let limit = head.len().min(65_536);
+        let slice = &head[..limit];
+        if slice.windows(4).any(|w| w == b"sRGB") {
+            return Some("sRGB".to_owned());
+        }
+        if let Some(name) = sniff_icc_profile_name(slice) {
+            return Some(name);
+        }
+    }
+    if head.starts_with(&[0xff, 0xd8]) {
+        let limit = head.len().min(65_536);
+        let slice = &head[..limit];
+        if slice.windows(12).any(|w| w == b"ICC_PROFILE\0")
+            && let Some(name) = sniff_icc_profile_name(slice)
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn sniff_icc_profile_name(bytes: &[u8]) -> Option<String> {
+    const KNOWN: &[(&[u8], &str)] = &[
+        (b"Display P3", "Display P3"),
+        (b"Adobe RGB", "Adobe RGB"),
+        (b"ProPhoto RGB", "ProPhoto RGB"),
+        (b"Rec. 2020", "Rec. 2020"),
+        (b"sRGB IEC61966", "sRGB"),
+    ];
+    for (needle, label) in KNOWN {
+        if bytes.windows(needle.len()).any(|w| w == *needle) {
+            return Some((*label).to_owned());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,5 +2108,55 @@ mod tests {
                 (AiFieldKind::Service, "doubao".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn detects_actual_format_and_header_color_info() {
+        // Minimal PNG IHDR: 16x16, 8-bit, RGBA (color_type=6)
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&[0, 0, 0, 0]);
+        assert_eq!(detect_actual_format(&png), Some("PNG"));
+        assert_eq!(
+            parse_header_color_info(&png).as_deref(),
+            Some("RGBA · 8-bit (32 bpp)")
+        );
+
+        // Minimal JPEG SOF0: 8-bit, 3 components (YCbCr)
+        let jpg = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 8, 0x00, 0x10, 0x00, 0x10, 3,
+        ];
+        assert_eq!(detect_actual_format(&jpg), Some("JPEG"));
+        assert_eq!(
+            parse_header_color_info(&jpg).as_deref(),
+            Some("YCbCr · 8-bit (24 bpp)")
+        );
+
+        // QOI header: RGBA, sRGB
+        let mut qoi = Vec::new();
+        qoi.extend_from_slice(b"qoif");
+        qoi.extend_from_slice(&10u32.to_be_bytes());
+        qoi.extend_from_slice(&10u32.to_be_bytes());
+        qoi.push(4);
+        qoi.push(0);
+        assert_eq!(detect_actual_format(&qoi), Some("QOI"));
+        assert_eq!(
+            parse_header_color_info(&qoi).as_deref(),
+            Some("RGBA · 8-bit (32 bpp)")
+        );
+        assert_eq!(parse_header_color_space(&qoi).as_deref(), Some("sRGB"));
+
+        // SVG & JXL
+        assert_eq!(
+            detect_actual_format(br#"<svg xmlns="http://www.w3.org/2000/svg">"#),
+            Some("SVG")
+        );
+        assert_eq!(detect_actual_format(&[0xff, 0x0a, 0x00, 0x00]), Some("JXL"));
+        assert!(format_system_time_utc(std::time::UNIX_EPOCH).is_some());
     }
 }
